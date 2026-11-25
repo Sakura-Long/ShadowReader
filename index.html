@@ -1,0 +1,1347 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>逐句跟读 · Shadow Reader</title>
+<style>
+:root{
+  --bg:#0e1014; --panel:#161a22; --card:#1c212b; --border:#2a313d;
+  --text:#e8ebf2; --muted:#8b95a8; --accent:#5b9cf8; --green:#35c99f;
+  --red:#e06c75; --yellow:#e5b567;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);
+  font-family:"Segoe UI","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.5}
+.app{max-width:1280px;margin:0 auto;padding:18px 20px 120px}
+header{display:flex;align-items:baseline;gap:14px;margin-bottom:16px;flex-wrap:wrap}
+h1{font-size:21px;margin:0;font-weight:600;letter-spacing:.5px}
+.sub{color:var(--muted);font-size:12px}
+main{display:grid;grid-template-columns:370px 1fr;gap:16px}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px}
+.panel h2{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);
+  margin:0 0 12px;font-weight:600}
+.drop{border:2px dashed var(--border);border-radius:10px;padding:22px 12px;text-align:center;
+  color:var(--muted);cursor:pointer;transition:.15s;background:var(--card)}
+.drop:hover,.drop.over{border-color:var(--accent);color:var(--text);background:#1b2536}
+.drop b{color:var(--accent)}
+#audioName{font-size:12px;color:var(--green);margin-top:8px;word-break:break-all;min-height:18px}
+textarea{width:100%;height:150px;background:var(--card);color:var(--text);border:1px solid var(--border);
+  border-radius:8px;padding:10px;resize:vertical;font-family:inherit;font-size:13px;line-height:1.6}
+textarea:focus{outline:none;border-color:var(--accent)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+button{background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:7px;
+  padding:7px 11px;cursor:pointer;font-family:inherit;font-size:12px;transition:.12s}
+button:hover{border-color:var(--accent);color:var(--accent)}
+button.primary{background:var(--accent);border-color:var(--accent);color:#08121f;font-weight:600}
+button.primary:hover{filter:brightness(1.12);color:#08121f}
+button.green{background:var(--green);border-color:var(--green);color:#07231a;font-weight:600}
+button.recording{background:var(--red);border-color:var(--red);color:#fff;animation:pulse 1s infinite}
+@keyframes pulse{50%{opacity:.55}}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px;
+  padding-top:12px;border-top:1px solid var(--border)}
+.opts .opt{display:flex;flex-direction:column}
+.opts label{font-size:11px;color:var(--text);display:block;margin-bottom:6px;font-weight:500}
+.opts input{width:100%;background:var(--card);color:var(--text);border:1px solid var(--border);
+  border-radius:6px;padding:7px 9px;font-family:inherit;font-size:13px;line-height:1.3}
+.opts input:focus{outline:none;border-color:var(--accent)}
+.opt-note{font-size:10px;color:var(--muted);margin-top:5px;line-height:1.4;min-height:14px}
+.hint{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6}
+#wave{width:100%;height:110px;display:block;border-radius:8px;background:#11151c;
+  border:1px solid var(--border);cursor:crosshair;margin-bottom:6px}
+.wave-bar{display:flex;justify-content:space-between;align-items:center;margin:-2px 0 8px;
+  font-size:11px;color:var(--muted);gap:8px}
+.wave-bar-ops{display:flex;gap:5px;flex-shrink:0}
+.wave-bar button{background:var(--card);color:var(--text);border:1px solid var(--border);
+  border-radius:5px;padding:3px 9px;font-size:11px;cursor:pointer;font-family:inherit;line-height:1.3}
+.wave-bar button:hover{border-color:var(--accent);color:var(--accent)}
+.wave-tip{font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.5}
+.wave-tip b{color:var(--yellow);font-weight:500}
+.list-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.count{font-size:12px;color:var(--muted)}
+#list{max-height:calc(100vh - 250px);min-height:260px;overflow:auto;padding-right:4px}
+.sentence{display:grid;grid-template-columns:32px 1fr auto;gap:10px;align-items:start;
+  background:var(--card);border:1px solid transparent;border-left:3px solid var(--border);
+  border-radius:8px;padding:10px 12px;margin-bottom:7px;cursor:pointer;transition:.12s}
+.sentence:hover{border-color:var(--border);border-left-color:var(--accent)}
+.sentence.playing{border-color:var(--accent);border-left-color:var(--accent);background:#1b2738}
+.sentence .num{font-size:11px;color:var(--muted);padding-top:3px;text-align:center}
+.sentence.playing .num{color:var(--accent);font-weight:600}
+.sentence .txt{font-size:14px;line-height:1.55}
+.sentence .txt.editing{background:var(--bg);border:1px solid var(--accent);
+  border-radius:6px;padding:6px;width:100%;color:var(--text);font-family:inherit;
+  font-size:14px;line-height:1.55;resize:vertical;min-height:60px}
+.sentence .txt.editing:focus{outline:none;border-color:var(--accent)}
+.edit-tip{font-size:11px;color:var(--yellow);margin-top:4px;grid-column:2/-1}
+.sentence .time{font-size:11px;color:var(--muted);white-space:nowrap;padding-top:3px}
+.sentence .ops{grid-column:2/-1;display:flex;gap:6px;margin-top:4px}
+.sentence .ops button{padding:3px 8px;font-size:11px}
+.controls{position:fixed;bottom:0;left:0;right:0;background:rgba(14,16,20,.96);
+  backdrop-filter:blur(10px);border-top:1px solid var(--border);padding:12px 20px;z-index:10}
+.controls-inner{max-width:1240px;margin:0 auto;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.seek{flex:1;min-width:180px;display:flex;align-items:center;gap:8px}
+input[type=range]{flex:1;accent-color:var(--accent)}
+.clock{font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+.ctl-group{display:flex;gap:6px;align-items:center}
+.ctl-group label{font-size:11px;color:var(--muted)}
+.ctl-group select,.ctl-group input[type=number]{background:var(--card);color:var(--text);
+  border:1px solid var(--border);border-radius:6px;padding:5px 6px;font-family:inherit;font-size:12px}
+.ctl-group input[type=number]{width:58px}
+.toggle{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer}
+.toggle input{accent-color:var(--green);width:15px;height:15px}
+#toast{position:fixed;top:18px;left:50%;transform:translateX(-50%) translateY(-20px);
+  background:#243044;border:1px solid var(--accent);color:var(--text);padding:9px 18px;
+  border-radius:8px;font-size:12px;opacity:0;pointer-events:none;transition:.25s;z-index:99;
+  box-shadow:0 8px 24px rgba(0,0,0,.4);max-width:80vw;text-align:center}
+#toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+kbd{background:var(--card);border:1px solid var(--border);border-bottom-width:2px;
+  border-radius:4px;padding:1px 5px;font-size:11px;font-family:consolas,monospace;color:var(--text)}
+/* 本地方案库 */
+.proj-sep{border-bottom:1px solid var(--border);margin:0 0 14px;padding-bottom:14px}
+.proj-bar{display:flex;gap:6px;align-items:center}
+.proj-bar select{flex:1;min-width:0;background:var(--card);color:var(--text);
+  border:1px solid var(--border);border-radius:7px;padding:7px 8px;font-family:inherit;font-size:12px}
+.proj-meta{font-size:11px;color:var(--muted);margin-top:7px;line-height:1.5}
+/* ---------- 移动端布局基础 ---------- */
+.mobile-tabs{display:none;gap:6px;margin-bottom:14px}
+.mobile-tabs button{flex:1;min-height:44px;font-size:14px}
+.mobile-tabs button.active{background:var(--accent);border-color:var(--accent);
+  color:#08121f;font-weight:500}
+.ctl-main,.ctl-extra{display:flex;gap:14px;align-items:center}
+.more-btn{display:none}
+@media(max-width:900px){
+  .app{padding:10px 10px 200px}
+  header{margin-bottom:10px}
+  header .sub{display:none}
+  h1{font-size:18px}
+  .hidden-mobile{display:none!important}
+  .mobile-tabs{display:flex}
+  main{display:block}
+  .panel{padding:13px;margin-bottom:12px}
+  textarea{height:120px}
+  #wave{height:150px;touch-action:none}
+  #list{max-height:none;min-height:0}
+  .sentence{padding:12px;gap:8px}
+  .sentence .txt{font-size:15px}
+  .sentence .ops button{min-height:36px;padding:6px 10px;font-size:12px}
+  .controls{padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
+  .controls-inner{display:block}
+  .ctl-main{justify-content:space-between}
+  .ctl-main .ctl-group{gap:8px}
+  .ctl-main button{min-height:44px;min-width:44px;font-size:16px;padding:8px 12px}
+  .more-btn{display:block;min-height:44px;font-size:13px;padding:8px 12px}
+  .seek{margin:8px 0 4px;min-width:0}
+  .ctl-extra{display:none;flex-wrap:wrap;gap:10px 14px;padding-top:10px;
+    border-top:1px solid var(--border);margin-top:4px}
+  .ctl-extra.open{display:flex}
+  .ctl-extra .hint{display:none}
+  .ctl-extra button{min-height:40px}
+  .ctl-extra select,.ctl-extra input[type=number]{min-height:40px;font-size:14px}
+  .wave-bar button{min-height:36px;padding:6px 12px}
+  .opts input,.proj-bar select{min-height:42px;font-size:14px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <h1>逐句跟读</h1>
+    <span class="sub">本地音频 + 文稿 &rarr; 按标点切句 &rarr; 点句播放 &rarr; 无限循环跟读 &nbsp;|&nbsp; 全程离线，文件不上传</span>
+  </header>
+
+  <div class="mobile-tabs" id="mobileTabs">
+    <button class="active" data-tab="material">素材</button>
+    <button data-tab="reader">跟读</button>
+  </div>
+
+  <main>
+    <section class="panel" id="panelMaterial">
+      <div class="proj-sep">
+        <h2>0 · 我的方案 <span class="count" id="projCount">0 套</span></h2>
+        <div class="proj-bar">
+          <select id="projSel"><option value="">— 选择已保存的方案 —</option></select>
+          <button id="projLoadBtn">载入</button>
+        </div>
+        <div class="row">
+          <button class="primary" id="projSaveBtn">保存当前为新方案</button>
+          <button id="projUpdateBtn">更新当前方案</button>
+          <button id="projDelBtn">删除方案</button>
+        </div>
+        <div class="row" id="migrateRow" style="display:none">
+          <button id="projMigrateBtn" style="border-color:var(--yellow);color:var(--yellow)">⬆ 迁移旧数据到方案库</button>
+        </div>
+        <div class="proj-meta" id="projMeta">方案真实存放在本文件夹下的「方案库」目录（每个方案一个子文件夹）。若曾把方案存在浏览器里，点「迁移旧数据」搬过来。</div>
+      </div>
+
+      <h2>1 · 素材</h2>
+      <div class="drop" id="drop">
+        拖入音频文件，或 <b>点击选择</b><br><span style="font-size:11px">mp3 / wav / m4a / flac / ogg</span>
+      </div>
+      <div id="audioName">尚未选择音频</div>
+      <input type="file" id="file" accept="audio/*" hidden>
+
+      <h2 style="margin-top:16px">2 · 文稿</h2>
+      <textarea id="text" placeholder="把英文文稿粘贴到这里，例如：&#10;Hello, everyone! Welcome to my very first English-language ramble.&#10;Today I want to talk about something simple."></textarea>
+      <div class="row">
+        <button class="primary" id="splitBtn">按标点切句</button>
+        <button class="green" id="alignBtn">自动对齐时间轴</button>
+      </div>
+      <div class="row">
+        <button id="importBtn">导入时间轴 JSON</button>
+        <button id="exportBtn">导出时间轴 JSON</button>
+      </div>
+      <input type="file" id="jsonFile" accept=".json,application/json" hidden>
+
+      <div class="opts">
+        <div class="opt">
+          <label for="thresh">静音判定比例</label>
+          <input type="number" id="thresh" value="0.18" min="0" max="1" step="0.01">
+          <div class="opt-note">0~1，越小判定越严格</div>
+        </div>
+        <div class="opt">
+          <label for="minSil">最短停顿</label>
+          <input type="number" id="minSil" value="160" min="50" max="2000" step="10">
+          <div class="opt-note">毫秒，小于此值不算句间停顿</div>
+        </div>
+      </div>
+      <div class="hint">
+        自动对齐原理：按 20ms 帧计算 RMS，用第 10 / 90 百分位确定阈值（底噪 + 比例 &times; 动态范围），
+        检测句间停顿并取最长的前 N-1 个作为切点。停顿不足时按最大间隙均分补位。
+        对朗读类音频效果较好；背景音乐大时需手动微调。
+      </div>
+    </section>
+
+    <section class="panel" id="panelReader">
+      <div class="list-head">
+        <h2 style="margin:0">句子列表 <span style="text-transform:none;letter-spacing:0">(点句子即播放)</span></h2>
+        <span class="count" id="count">0 句</span>
+      </div>
+      <canvas id="wave" height="110"></canvas>
+      <div class="wave-bar">
+        <span id="waveRange">全段</span>
+        <span class="wave-bar-ops">
+          <button id="waveZoomOut" title="缩小">－</button>
+          <button id="waveZoomIn" title="放大">＋</button>
+          <button id="waveReset">重置视图</button>
+        </span>
+      </div>
+      <div class="wave-tip">
+        波形上的 <b>红色竖线</b> 是句子边界——<b>用鼠标拖动</b>即可精确修正；<b>滚轮缩放</b>（以鼠标位置为中心）、
+        <b>空白处拖动平移</b>、<b>双击波形</b>恢复全段。下方每句的 <b>-0.1s / +0.1s / 设为当前位置</b> 可做精细微调。
+        绿色竖线是当前播放位置。
+      </div>
+      <div id="list"></div>
+    </section>
+  </main>
+</div>
+
+<div class="controls">
+  <div class="controls-inner">
+    <div class="ctl-main">
+      <div class="ctl-group">
+        <button id="prevBtn" title="上一句">⏮</button>
+        <button class="primary" id="playBtn" title="播放 / 暂停 (空格)">▶</button>
+        <button id="replayBtn" title="重播当前句">↻</button>
+        <button id="nextBtn" title="下一句">⏭</button>
+      </div>
+      <button class="more-btn" id="moreBtn">更多 ▴</button>
+    </div>
+    <div class="seek">
+      <input type="range" id="seek" min="0" max="100" step="0.01" value="0">
+      <span class="clock" id="clock">0:00.0 / 0:00.0</span>
+    </div>
+    <div class="ctl-extra" id="ctlExtra">
+    <div class="ctl-group">
+      <label>倍速</label>
+      <select id="rate">
+        <option value="0.5">0.5x</option>
+        <option value="0.75">0.75x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="1.25">1.25x</option>
+        <option value="1.5">1.5x</option>
+        <option value="2">2.0x</option>
+      </select>
+    </div>
+    <label class="toggle"><input type="checkbox" id="loop">单句循环</label>
+    <div class="ctl-group">
+      <label>间隔</label>
+      <input type="number" id="gap" value="0.4" min="0" max="10" step="0.1">
+      <label>秒</label>
+    </div>
+    <div class="ctl-group">
+      <button class="green" id="recBtn">● 录音</button>
+      <button id="myBtn">我的</button>
+      <button id="abBtn">A/B 对比</button>
+    </div>
+    <span class="hint" style="margin:0">
+      <kbd>空格</kbd> 播放/暂停 &nbsp; <kbd>←→</kbd> 切句 &nbsp; <kbd>R</kbd> 录音 &nbsp; <kbd>L</kbd> 循环
+    </span>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<audio id="audio" preload="auto"></audio>
+<audio id="recAudio"></audio>
+
+<script>
+"use strict";
+const el = id => document.getElementById(id);
+const audio = el('audio');
+let audioFile = null, audioUrl = null;
+let sentences = [];
+let currentIndex = -1;
+let loopPending = false;
+let rec = null, recChunks = [], recUrl = null, recStream = null;
+let waveBuf = null, wavePeaks = [], dragCut = -1;
+// 波形视图窗口（秒）：默认显示整段，滚轮缩放后只显示 viewStart~viewEnd
+let viewStart = 0, viewEnd = 0;
+const MIN_VIEW = 0.2;          // 最小缩放窗口 0.2 秒，避免放大到样本级失去意义
+let wavePan = null;            // 空白处拖动平移视图的状态
+
+/* ---------- 文稿 Markdown 清理 ---------- */
+function cleanMarkdown(s){
+  return String(s||'')
+    .replace(/\*\*(.+?)\*\*/g,'$1')
+    .replace(/__(.+?)__/g,'$1')
+    .replace(/\*([^*\n]+)\*/g,'$1')
+    .replace(/(^|[\s(\u201c\u2018])_([^_\n]+)_([\s)\u201d\u2019.,!?;:]|$)/g,'$1$2$3')
+    .replace(/`([^`\n]+)`/g,'$1')
+    .replace(/^\s*#{1,6}\s+/gm,'')
+    .replace(/^\s*>\s?/gm,'')
+    .replace(/^\s*[-*]\s+/gm,'')
+    .replace(/^\s*(?:---|\*\*\*|___)\s*$/gm,'');
+}
+
+/* ---------- 磁盘方案库 API ---------- */
+let activePackId=null;
+async function api(path, opts){
+  const r = await fetch(path, opts);
+  if(!r.ok){
+    let msg='';
+    try{ msg=(await r.json()).error||''; }catch(e){}
+    throw new Error(msg || ('HTTP '+r.status));
+  }
+  return r.json();
+}
+function b64encode(buf){
+  const bytes = new Uint8Array(buf);
+  let s='';
+  const CH=0x8000;
+  for(let i=0;i<bytes.length;i+=CH){
+    s += String.fromCharCode.apply(null, bytes.subarray(i, i+CH));
+  }
+  return btoa(s);
+}
+function b64decode(b64){
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) out[i]=bin.charCodeAt(i);
+  return out.buffer;
+}
+function newPackId(){
+  return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+}
+
+/* ---------- 旧浏览器数据（IndexedDB，仅用于迁移） ---------- */
+const DB_NAME='shadow-reader', DB_VER=1;
+let db=null;
+function openDB(){
+  return new Promise((resolve,reject)=>{
+    if(!window.indexedDB){ reject(new Error('浏览器不支持 IndexedDB')); return; }
+    if(db){ resolve(db); return; }
+    const req=indexedDB.open(DB_NAME,DB_VER);
+    req.onupgradeneeded=()=>{
+      const d=req.result;
+      if(!d.objectStoreNames.contains('packs')) d.createObjectStore('packs',{keyPath:'id',autoIncrement:true});
+    };
+    req.onsuccess=()=>{ db=req.result; resolve(db); };
+    req.onerror=()=>reject(req.error||new Error('打开本地数据库失败'));
+  });
+}
+function dbAll(){
+  return openDB().then(d=>new Promise((res,rej)=>{
+    const r=d.transaction('packs','readonly').objectStore('packs').getAll();
+    r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);
+  }));
+}
+function dbGet(id){
+  return openDB().then(d=>new Promise((res,rej)=>{
+    const r=d.transaction('packs','readonly').objectStore('packs').get(id);
+    r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error);
+  }));
+}
+function dbPut(pack){
+  return openDB().then(d=>new Promise((res,rej)=>{
+    const t=d.transaction('packs','readwrite');
+    const rq=t.objectStore('packs').put(pack);
+    t.oncomplete=()=>res(rq.result); t.onerror=()=>rej(t.error); t.onabort=()=>rej(t.error);
+  }));
+}
+function dbDel(id){
+  return openDB().then(d=>new Promise((res,rej)=>{
+    const t=d.transaction('packs','readwrite');
+    t.objectStore('packs').delete(id);
+    t.oncomplete=()=>res(); t.onerror=()=>rej(t.error);
+  }));
+}
+
+/* ---------- 通用 ---------- */
+let toastTimer = null;
+function toast(msg){
+  const t = el('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>t.classList.remove('show'), 3800);
+}
+function fmt(t){
+  if(!isFinite(t) || t < 0) return '0:00.0';
+  const m = Math.floor(t/60);
+  const s = t - m*60;
+  return m + ':' + s.toFixed(1).padStart(4,'0');
+}
+function fmtClock(t){
+  if(!isFinite(t) || t < 0) return '0:00.0';
+  const m = Math.floor(t/60);
+  const s = t - m*60;
+  return m + ':' + s.toFixed(1).padStart(4,'0');
+}
+
+/* ---------- 音频载入 ---------- */
+async function setAudioFile(f, opts){
+  opts = opts || {};
+  audioFile = f;
+  if(audioUrl) URL.revokeObjectURL(audioUrl);
+  audioUrl = URL.createObjectURL(f);
+  audio.src = audioUrl;
+  audio.load();
+  el('audioName').textContent = f.name + '  (' + (f.size/1048576).toFixed(2) + ' MB)';
+  if(!opts.keep){
+    activePackId = null;   // 换了新音频，解除与已存方案的关联，避免误覆盖
+    sentences = [];
+    currentIndex = -1;
+    renderSentences();
+  }
+  if(!opts.silent) toast('音频已载入，正在生成波形...');
+  try{
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx();
+    const ab = await f.arrayBuffer();
+    waveBuf = await ctx.decodeAudioData(ab);
+    if(ctx.close) ctx.close();
+    viewStart = 0; viewEnd = waveBuf.duration;
+    prepareWave();
+    if(opts.keep && opts.sentences) sentences = opts.sentences;
+    currentIndex = -1;
+    renderSentences();
+    drawWave();
+    updateWaveRange();
+    if(!opts.silent) toast('音频已载入：' + f.name + '（' + waveBuf.duration.toFixed(1) + ' 秒）。粘贴文稿后点「按标点切句」');
+  }catch(err){
+    if(!opts.keep) waveBuf = null;
+    if(opts.keep && opts.sentences) sentences = opts.sentences;
+    currentIndex = -1;
+    renderSentences();
+    drawWave();
+    if(!opts.silent) toast('波形生成失败：' + err.message + '。可继续手动对齐');
+  }
+}
+el('drop').addEventListener('click', ()=>el('file').click());
+el('file').addEventListener('change', e=>{ const f=e.target.files[0]; if(f) setAudioFile(f); });
+const drop = el('drop');
+drop.addEventListener('dragover', e=>{ e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', ()=>drop.classList.remove('over'));
+drop.addEventListener('drop', e=>{
+  e.preventDefault(); drop.classList.remove('over');
+  const f = e.dataTransfer.files[0];
+  if(f && (f.type.startsWith('audio') || /\.(mp3|wav|m4a|flac|ogg|aac)$/i.test(f.name))) setAudioFile(f);
+  else toast('请拖入音频文件');
+});
+
+/* ---------- 切句 ---------- */
+function splitSentences(raw){
+  let s = cleanMarkdown(raw).replace(/\r/g,'').replace(/\n+/g,' ').replace(/[\t ]+/g,' ').trim();
+  if(!s) return [];
+  const abbr = ['Mr','Mrs','Ms','Dr','Prof','Sr','Jr','St','vs','etc','e.g','i.e','U.S','U.K','a.m','p.m','No'];
+  const re = new RegExp('\\b(' + abbr.map(x=>x.replace(/\./g,'\\.')).join('|') + ')\\.', 'gi');
+  const ph = [];
+  s = s.replace(re, m=>{ ph.push(m); return '\u0001' + (ph.length-1) + '\u0001'; });
+  let parts = s.match(/[^.!?。！？]+[.!?。！？]?/g) || [];
+  parts = parts.map(p=>p.replace(/\u0001(\d+)\u0001/g,(_,i)=>ph[+i]).trim())
+               .filter(p=>p.length > 1);
+  return parts;
+}
+el('splitBtn').addEventListener('click', ()=>{
+  const parts = splitSentences(el('text').value);
+  if(!parts.length){ toast('文稿为空或无法切分'); return; }
+  sentences = parts.map(p=>({ text:p, start:0, end:0 }));
+  currentIndex = -1;
+  renderSentences();
+  toast('切分完成：' + parts.length + ' 句。接下来点「自动对齐时间轴」');
+});
+
+/* ---------- RMS 静音检测自动对齐 ---------- */
+function computeRms(buf){
+  const ch = buf.getChannelData(0);
+  const frame = Math.max(1, Math.floor(buf.sampleRate * 0.02)); // 20ms
+  const out = [];
+  for(let i=0;i<ch.length;i+=frame){
+    let sum=0, n=0;
+    const end = Math.min(i+frame, ch.length);
+    for(let j=i;j<end;j++){ sum += ch[j]*ch[j]; n++; }
+    out.push(Math.sqrt(sum/(n||1)));
+  }
+  return { rms:out, frame:frame, sr:buf.sampleRate };
+}
+function smoothArr(arr, r){
+  return arr.map((_,i)=>{
+    let s=0,c=0;
+    for(let k=-r;k<=r;k++){ const j=i+k; if(j>=0&&j<arr.length){ s+=arr[j]; c++; } }
+    return s/(c||1);
+  });
+}
+function quantile(arr, p){
+  const a = Array.from(arr).sort((x,y)=>x-y);
+  if(!a.length) return 0;
+  return a[Math.min(a.length-1, Math.floor(p*(a.length-1)))];
+}
+el('alignBtn').addEventListener('click', async ()=>{
+  if(!audioFile){ toast('请先选择音频文件'); return; }
+  if(!sentences.length){ toast('请先粘贴文稿并点「按标点切句」'); return; }
+  if(!waveBuf){ toast('音频波形尚未准备好，请稍候或重新选择音频'); return; }
+  toast('正在检测停顿...');
+  try{
+    const buf = waveBuf;
+
+    const cr = computeRms(buf);
+    const sm = smoothArr(cr.rms, 2);
+    const noise = quantile(sm, 0.10);
+    const peak  = quantile(sm, 0.90);
+    const ratio = parseFloat(el('thresh').value);
+    const threshold = noise + (peak - noise) * ratio;
+    const minSil = parseFloat(el('minSil').value) / 1000;
+
+    const segs = [];
+    let st = -1;
+    for(let i=0;i<sm.length;i++){
+      if(sm[i] < threshold){ if(st<0) st=i; }
+      else{
+        if(st>=0){
+          const dur = (i-st)*cr.frame/cr.sr;
+          if(dur >= minSil) segs.push({s:st, e:i, dur:dur});
+          st=-1;
+        }
+      }
+    }
+    if(st>=0){
+      const dur = (sm.length-st)*cr.frame/cr.sr;
+      if(dur >= minSil) segs.push({s:st, e:sm.length, dur:dur});
+    }
+
+    const margin = 0.2;
+    // 候选停顿中心（按时间顺序，去掉开头/结尾过近的）
+    const centers = segs.map(g=>(g.s+g.e)/2*cr.frame/cr.sr)
+                        .filter(t=>t>margin && t<buf.duration-margin)
+                        .sort((a,b)=>a-b);
+    const N = sentences.length, M = centers.length;
+
+    // 句子权重：用"发音字符数"（去标点空格）估计每句应占时长，比均分准确
+    const weights = sentences.map(s=>Math.max(1, (s.text.replace(/[^A-Za-z0-9\u4e00-\u9fa5]/g,'')||s.text).length));
+    const wTotal = weights.reduce((a,b)=>a+b,0);
+    const exp = weights.map(w=>buf.duration*w/wTotal);   // 每句期望时长
+    const cums = [0];
+    exp.forEach(e=>cums.push(cums[cums.length-1]+e));     // cums[i] = 第 i 句结束的期望时刻
+
+    const bounds = [];
+    let alignNote = '';
+    if(M >= N-1 && N >= 2){
+      // ===== 序列对齐（维特比 DP）：按句子顺序，从停顿序列里为每个边界选最优停顿 =====
+      // dp[s][j] = 放完前 s 句、第 s 句截止于停顿 j 的最小累计误差
+      const INF = 1e18;
+      const dp = Array.from({length:N}, ()=>new Float64Array(M).fill(INF));
+      const pv = Array.from({length:N}, ()=>new Int32Array(M).fill(-1));
+      for(let j=0;j<M;j++){
+        dp[1][j] = Math.abs(centers[j]-cums[1])/Math.max(0.1, exp[0]);
+      }
+      for(let s=2;s<N;s++){
+        for(let j=s-1;j<=M-1-(N-s);j++){
+          let best=INF, bk=-1;
+          for(let k=s-2;k<j;k++){
+            if(dp[s-1][k]>=INF) continue;
+            const segLen = centers[j]-centers[k];
+            const cost = dp[s-1][k] + Math.abs(segLen-exp[s-1])/Math.max(0.1, exp[s-1]);
+            if(cost<best){ best=cost; bk=k; }
+          }
+          dp[s][j]=best; pv[s][j]=bk;
+        }
+      }
+      // 末句：从最后一个边界到音频结尾
+      let best=INF, bj=-1;
+      for(let j=N-2;j<M;j++){
+        if(dp[N-1][j]>=INF) continue;
+        const cost = dp[N-1][j] + Math.abs((buf.duration-centers[j])-exp[N-1])/Math.max(0.1, exp[N-1]);
+        if(cost<best){ best=cost; bj=j; }
+      }
+      if(bj>=0){
+        const list=[];
+        let j=bj;
+        for(let s=N-1;s>1;s--){ list.push(centers[j]); j=pv[s][j]; if(j<0) break; }
+        if(j>=0) list.push(centers[j]);      // 第 1 句的结束边界
+        list.sort((a,b)=>a-b);
+        // 去重（过近的合并）
+        const uniq=[];
+        for(const t of list){ if(!uniq.length || t-uniq[uniq.length-1]>0.12) uniq.push(t); }
+        if(uniq.length===N-1){
+          bounds.push(0, ...uniq, buf.duration);
+          alignNote = '已按句子顺序做序列对齐（' + N + ' 句 / ' + M + ' 处停顿）；';
+        }
+      }
+    }
+    if(bounds.length < N+1){
+      // 停顿数不足或 DP 失败：退化为文本长度比例切分
+      bounds.length=0;
+      bounds.push(0);
+      for(let i=1;i<N;i++) bounds.push(cums[i]);
+      bounds.push(buf.duration);
+      alignNote = '停顿不足（' + M + ' 处 < ' + (N-1) + ' 个边界），已按文本长度比例对齐；';
+    }
+    sentences.forEach((s,i)=>{ s.start = bounds[i]; s.end = bounds[i+1]; });
+    renderSentences();
+    toast(alignNote + '阈值 ' + threshold.toFixed(4) +
+          '（底噪 ' + noise.toFixed(4) + ' / 峰值 ' + peak.toFixed(4) +
+          '）。如仍不准，请拖动波形上的红竖线');
+  }catch(err){
+    toast('对齐失败：' + (err && err.message ? err.message : String(err)) +
+          '。该音频格式可能浏览器不支持解码，请转成 mp3/wav 后重试');
+  }
+});
+
+/* ---------- 波形可视化 + 拖拽切点 ---------- */
+function prepareWave(){
+  const c = el('wave');
+  const W = Math.max(320, Math.floor(c.clientWidth || 700));
+  c.width = W;
+  if(!waveBuf){ wavePeaks = []; return; }
+  const ch = waveBuf.getChannelData(0);
+  const sr = waveBuf.sampleRate || 44100;
+  // 只按当前视图窗口取峰值：放大后每个像素代表更少的采样，细节才看得清
+  const s0 = Math.max(0, Math.floor(viewStart*sr));
+  const s1 = Math.min(ch.length, Math.ceil(viewEnd*sr));
+  const span = Math.max(1, s1-s0);
+  const step = Math.max(1, Math.floor(span/W));
+  const peaks = [];
+  for(let x=0;x<W;x++){
+    let m=0;
+    const st=s0+x*step, en=Math.min(st+step, s1);
+    for(let i=st;i<en;i++){ const v=Math.abs(ch[i]); if(v>m) m=v; }
+    peaks.push(m);
+  }
+  wavePeaks = peaks;
+}
+function waveTickLabel(t, vw){
+  if(vw < 2) return t.toFixed(2)+'s';
+  if(vw < 20) return t.toFixed(1)+'s';
+  const m = Math.floor(t/60), s = t-m*60;
+  return m + ':' + (s<10?'0':'') + Math.floor(s);
+}
+function drawWave(){
+  const c = el('wave'), ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  ctx.fillStyle = '#11151c';
+  ctx.fillRect(0,0,W,H);
+  if(!wavePeaks.length || !waveBuf) return;
+  const max = Math.max.apply(null, wavePeaks.concat([0.001]));
+  const vw = Math.max(1e-6, viewEnd-viewStart);
+  const tx = t => (t-viewStart)/vw*W;
+  // 句子区段底色
+  sentences.forEach((s,i)=>{
+    if(s.end<=s.start) return;
+    const x1=Math.max(0,tx(s.start)), x2=Math.min(W,tx(s.end));
+    if(x2<=x1) return;
+    ctx.fillStyle = i===currentIndex ? 'rgba(91,156,248,.14)'
+                  : (i%2 ? 'rgba(255,255,255,.025)' : 'rgba(255,255,255,.05)');
+    ctx.fillRect(x1,0,x2-x1,H);
+  });
+  // 时间刻度：缩放后能看出当前看到的是哪一段
+  const steps=[0.01,0.02,0.05,0.1,0.2,0.5,1,2,5,10,15,30,60,120,300];
+  let gs=steps[steps.length-1];
+  for(const st of steps){ if(st>=vw/8){ gs=st; break; } }
+  ctx.font='9px sans-serif'; ctx.textBaseline='top';
+  for(let t=Math.ceil(viewStart/gs)*gs; t<=viewEnd+1e-9; t+=gs){
+    const x=tx(t);
+    ctx.strokeStyle='rgba(255,255,255,.09)'; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(x,14); ctx.lineTo(x,H); ctx.stroke();
+    ctx.fillStyle='rgba(255,255,255,.45)';
+    ctx.fillText(waveTickLabel(t,vw), Math.min(W-34,Math.max(0,x+2)), 2);
+  }
+  ctx.textBaseline='alphabetic';
+  // 波形峰值
+  ctx.fillStyle = '#4a83c4';
+  const amp = H/2-14;
+  for(let x=0;x<W;x++){
+    const h = Math.max(1, wavePeaks[x]/max*amp);
+    ctx.fillRect(x, H/2-h, 1, h*2);
+  }
+  ctx.strokeStyle='rgba(255,255,255,.12)';
+  ctx.lineWidth=1;
+  ctx.beginPath(); ctx.moveTo(0,H/2); ctx.lineTo(W,H/2); ctx.stroke();
+  // 句子边界（红竖线，可拖）
+  sentences.forEach((s,i)=>{
+    if(i===0 || s.start<=0) return;
+    const x=tx(s.start);
+    if(x<0 || x>W) return;
+    ctx.strokeStyle = dragCut===i ? '#e5b567' : '#e06c75';
+    ctx.lineWidth = dragCut===i ? 3 : 2;
+    ctx.beginPath(); ctx.moveTo(x,14); ctx.lineTo(x,H); ctx.stroke();
+    ctx.fillStyle='#e06c75'; ctx.font='10px sans-serif';
+    ctx.fillText(String(i+1), x+3, 24);
+  });
+  // 播放头
+  if(isFinite(audio.currentTime)){
+    const x=tx(audio.currentTime);
+    if(x>=0 && x<=W){
+      ctx.strokeStyle='#35c99f'; ctx.lineWidth=1.5;
+      ctx.beginPath(); ctx.moveTo(x,14); ctx.lineTo(x,H); ctx.stroke();
+    }
+  }
+}
+/* ---------- 波形视图缩放 / 平移 ---------- */
+function updateWaveRange(){
+  const label = el('waveRange');
+  if(!waveBuf || !label) return;
+  const vw = viewEnd-viewStart;
+  label.textContent = (vw >= waveBuf.duration-0.01)
+    ? '全段 ' + waveBuf.duration.toFixed(1) + 's'
+    : '视图 ' + viewStart.toFixed(2) + '–' + viewEnd.toFixed(2) + 's（' + vw.toFixed(2) + 's）';
+}
+function setWaveView(ns, ne){
+  if(!waveBuf) return;
+  const dur = waveBuf.duration;
+  const vw = Math.min(dur, Math.max(MIN_VIEW, ne-ns));
+  ns = Math.max(0, Math.min(dur-vw, ns));
+  viewStart = ns; viewEnd = ns+vw;
+  prepareWave(); drawWave(); updateWaveRange();
+}
+function zoomWave(factor, frac){
+  if(!waveBuf) return;
+  const dur = waveBuf.duration, vw = viewEnd-viewStart;
+  const f = frac==null ? 0.5 : frac;
+  const anchor = viewStart + f*vw;                  // 鼠标所在的时刻保持不动
+  const nv = Math.min(dur, Math.max(MIN_VIEW, vw*factor));
+  let ns = anchor-f*nv;
+  if(ns<0){ ns=0; }
+  if(ns+nv>dur){ ns = dur-nv; }
+  setWaveView(ns, ns+nv);
+}
+function resetWaveView(){
+  if(!waveBuf) return;
+  setWaveView(0, waveBuf.duration);
+}
+(function bindWaveDrag(){
+  const c = el('wave');
+  let pinch = null;
+  function xToTime(clientX){
+    const r = c.getBoundingClientRect();
+    return viewStart + Math.max(0, Math.min(1, (clientX-r.left)/r.width))*(viewEnd-viewStart);
+  }
+  function onDown(clientX, tol){
+    if(!waveBuf || !sentences.length) return;
+    const r = c.getBoundingClientRect();
+    const vw = Math.max(1e-6, viewEnd-viewStart);
+    const px = clientX-r.left;
+    const t = viewStart + px/r.width*vw;
+    let best=-1, bd=1e9;
+    for(let i=1;i<sentences.length;i++){
+      const xp = (sentences[i].start-viewStart)/vw*r.width;
+      const d = Math.abs(xp-px);
+      if(d<bd){ bd=d; best=i; }
+    }
+    if(bd <= (tol||10)){
+      dragCut = best;
+      c.style.cursor = 'ew-resize';
+    }else{
+      // 空白处：按住拖动平移视图；不移动则视为单击跳转播放
+      wavePan = {x:clientX, start:viewStart, end:viewEnd, moved:false, t:t};
+      c.style.cursor = 'grabbing';
+    }
+    drawWave();
+  }
+  function onMove(clientX){
+    if(!waveBuf) return;
+    if(wavePan){
+      const r = c.getBoundingClientRect();
+      const vw = wavePan.end-wavePan.start;
+      if(Math.abs(clientX-wavePan.x)>3) wavePan.moved = true;
+      const dx = (clientX-wavePan.x)/r.width*vw;
+      setWaveView(wavePan.start-dx, wavePan.end-dx);
+      return;
+    }
+    if(dragCut<0) return;
+    const t = xToTime(clientX);
+    const lo = sentences[dragCut-1].start + 0.08;
+    const hi = sentences[dragCut].end - 0.08;
+    if(hi<=lo) return;
+    const nt = Math.max(lo, Math.min(hi, t));
+    sentences[dragCut].start = nt;
+    sentences[dragCut-1].end = nt;
+    drawWave();
+  }
+  function onUp(){
+    if(wavePan){
+      if(!wavePan.moved){
+        const t = wavePan.t;
+        audio.currentTime = t;
+        const idx = sentences.findIndex(s=>t>=s.start && t<s.end);
+        if(idx>=0) setCurrent(idx);
+      }
+      wavePan = null;
+      c.style.cursor = 'crosshair';
+      drawWave();
+    }
+    if(dragCut>=0){
+      dragCut = -1;
+      c.style.cursor = 'crosshair';
+      renderSentences(true);
+    }
+  }
+  c.addEventListener('mousedown', e=>onDown(e.clientX, 10));
+  window.addEventListener('mousemove', e=>onMove(e.clientX));
+  window.addEventListener('mouseup', onUp);
+  // 滚轮缩放：以鼠标所在位置为锚点
+  c.addEventListener('wheel', e=>{
+    if(!waveBuf) return;
+    e.preventDefault();
+    const r = c.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (e.clientX-r.left)/r.width));
+    zoomWave(e.deltaY<0 ? 0.8 : 1.25, frac);
+  }, {passive:false});
+  c.addEventListener('dblclick', e=>{ e.preventDefault(); resetWaveView(); });
+  el('waveZoomIn').addEventListener('click', ()=>zoomWave(0.7, 0.5));
+  el('waveZoomOut').addEventListener('click', ()=>zoomWave(1/0.7, 0.5));
+  el('waveReset').addEventListener('click', resetWaveView);
+  // 触摸：单指拖边界/平移，双指捏合缩放（为手机 App 做准备）
+  c.addEventListener('touchstart', e=>{
+    if(!waveBuf) return;
+    if(e.touches.length===2){
+      const xs=[e.touches[0].clientX, e.touches[1].clientX];
+      const r=c.getBoundingClientRect();
+      const frac=Math.max(0,Math.min(1,((xs[0]+xs[1])/2-r.left)/r.width));
+      pinch={dist:Math.abs(xs[0]-xs[1]), frac:frac,
+             anchor:viewStart+frac*(viewEnd-viewStart), vw:viewEnd-viewStart};
+      wavePan=null; dragCut=-1;
+      e.preventDefault(); return;
+    }
+    if(!e.touches.length) return;
+    onDown(e.touches[0].clientX, 22);
+    e.preventDefault();
+  }, {passive:false});
+  window.addEventListener('touchmove', e=>{
+    if(pinch && e.touches.length===2){
+      const xs=[e.touches[0].clientX, e.touches[1].clientX];
+      const d=Math.abs(xs[0]-xs[1]);
+      if(pinch.dist>0 && d>0){
+        const nv=Math.min(waveBuf.duration, Math.max(MIN_VIEW, pinch.vw*pinch.dist/d));
+        setWaveView(pinch.anchor-pinch.frac*nv, pinch.anchor-pinch.frac*nv+nv);
+      }
+      e.preventDefault(); return;
+    }
+    if(dragCut<0 && !wavePan) return;
+    if(e.touches.length) onMove(e.touches[0].clientX);
+    e.preventDefault();
+  }, {passive:false});
+  window.addEventListener('touchend', e=>{
+    if(pinch && e.touches.length<2){ pinch=null; e.preventDefault(); }
+    onUp();
+  });
+  window.addEventListener('resize', ()=>{
+    if(waveBuf){ prepareWave(); drawWave(); }
+  });
+  updateWaveRange();
+})();
+
+/* ---------- 句子文字双击编辑 ---------- */
+function bindSentenceEdit(node, i){
+  node.title = '双击修改句子文字';
+  node.addEventListener('dblclick', ev=>{
+    ev.stopPropagation();
+    if(node.classList.contains('editing')) return;
+    const s = sentences[i];
+    if(!s) return;
+    audio.pause();
+    const ta = document.createElement('textarea');
+    ta.className = 'txt editing';
+    ta.value = s.text;
+    ta.spellcheck = false;
+    node.replaceWith(ta);
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    const hint = document.createElement('div');
+    hint.className = 'edit-tip';
+    hint.textContent = 'Ctrl+Enter 或点别处保存 · Esc 取消';
+    ta.insertAdjacentElement('afterend', hint);
+    let done = false;
+    function finish(save){
+      if(done) return;
+      done = true;
+      if(save){
+        const v = ta.value.replace(/\s+/g,' ').trim();
+        if(v && v !== s.text){ s.text = v; toast('第 ' + (i+1) + ' 句已修改，记得点「更新当前方案」保存到磁盘'); }
+      }
+      renderSentences(true);
+    }
+    ta.addEventListener('keydown', e=>{
+      if(e.key === 'Escape'){ e.preventDefault(); finish(false); }
+      else if(e.key === 'Enter' && (e.ctrlKey || e.metaKey)){ e.preventDefault(); finish(true); }
+    });
+    ta.addEventListener('blur', ()=>finish(true));
+    ta.addEventListener('click', e=>e.stopPropagation());
+    ta.addEventListener('dblclick', e=>e.stopPropagation());
+  });
+}
+
+/* ---------- 列表 ---------- */
+function renderSentences(keepScroll){
+  const box = el('list');
+  const top = keepScroll ? box.scrollTop : 0;
+  box.innerHTML = '';
+  sentences.forEach((s,i)=>{
+    const d = document.createElement('div');
+    d.className = 'sentence' + (i===currentIndex ? ' playing' : '');
+    d.dataset.i = i;
+    const num = document.createElement('div');
+    num.className = 'num'; num.textContent = String(i+1);
+    const txt = document.createElement('div');
+    txt.className = 'txt'; txt.textContent = s.text;
+    bindSentenceEdit(txt, i);
+    const time = document.createElement('div');
+    time.className = 'time'; time.textContent = fmt(s.start) + ' - ' + fmt(s.end);
+    const ops = document.createElement('div');
+    ops.className = 'ops';
+    [['minus','-0.1s'],['plus','+0.1s'],['set','设为当前位置']].forEach(([op,label])=>{
+      const b = document.createElement('button');
+      b.textContent = label;
+      b.addEventListener('click', ev=>{
+        ev.stopPropagation();
+        if(op==='minus') adjustStart(i,-0.1);
+        else if(op==='plus') adjustStart(i,0.1);
+        else{
+          if(!isFinite(audio.currentTime)){ toast('请先播放音频定位'); return; }
+          const old = s.start;
+          s.start = Math.max(0, Math.min(s.end-0.05, audio.currentTime));
+          if(i>0) sentences[i-1].end = s.start;
+          renderSentences(true);
+          toast('第 ' + (i+1) + ' 句起点：' + fmt(old) + ' → ' + fmt(s.start));
+        }
+      });
+      ops.appendChild(b);
+    });
+    d.append(num, txt, time, ops);
+    let clickTimer = null;
+    d.addEventListener('click', ()=>{
+      if(txt.classList.contains('editing')) return;
+      if(clickTimer){ clearTimeout(clickTimer); clickTimer=null; return; }
+      clickTimer = setTimeout(()=>{ clickTimer=null; playSentence(i); }, 250);
+    });
+    box.appendChild(d);
+  });
+  el('count').textContent = sentences.length + ' 句';
+  box.scrollTop = top;
+  drawWave();
+}
+function adjustStart(i, delta){
+  const s = sentences[i];
+  const ns = Math.max(0, Math.min(s.end-0.05, s.start+delta));
+  s.start = ns;
+  if(i>0) sentences[i-1].end = ns;
+  renderSentences(true);
+}
+function setCurrent(i){
+  if(i===currentIndex) return;
+  currentIndex = i;
+  const nodes = el('list').querySelectorAll('.sentence');
+  nodes.forEach((n,k)=>n.classList.toggle('playing', k===i));
+  if(i>=0 && nodes[i]){
+    const box = el('list'), n = nodes[i];
+    if(n.offsetTop < box.scrollTop || n.offsetTop+n.offsetHeight > box.scrollTop+box.clientHeight){
+      box.scrollTop = n.offsetTop - box.clientHeight/2;
+    }
+  }
+  el('replayBtn').disabled = i<0;
+}
+
+/* ---------- 播放 ---------- */
+function playSentence(i){
+  if(i<0 || i>=sentences.length) return;
+  if(!audioFile){ toast('请先选择音频文件'); return; }
+  setCurrent(i);
+  audio.currentTime = sentences[i].start;
+  audio.playbackRate = parseFloat(el('rate').value);
+  audio.play().catch(()=>toast('播放失败，请检查音频是否已载入'));
+  el('playBtn').textContent = '❚❚';
+}
+function playPause(){
+  if(audio.paused){
+    if(currentIndex>=0 && audio.currentTime >= sentences[currentIndex].end-0.05){
+      audio.currentTime = sentences[currentIndex].start;
+    }
+    audio.playbackRate = parseFloat(el('rate').value);
+    audio.play().catch(()=>{});
+    el('playBtn').textContent = '❚❚';
+  }else{
+    audio.pause();
+    el('playBtn').textContent = '▶';
+  }
+}
+audio.addEventListener('timeupdate', ()=>{
+  const t = audio.currentTime;
+  el('seek').value = t;
+  el('clock').textContent = fmtClock(t) + ' / ' + fmtClock(audio.duration);
+  drawWave();
+  if(!sentences.length) return;
+  let idx = -1;
+  for(let i=0;i<sentences.length;i++){
+    if(t >= sentences[i].start - 0.02 && t < sentences[i].end){ idx=i; break; }
+  }
+  if(idx>=0) setCurrent(idx);
+  if(el('loop').checked && currentIndex>=0 && sentences[currentIndex] &&
+     sentences[currentIndex].end > sentences[currentIndex].start &&
+     t >= sentences[currentIndex].end - 0.06){
+    if(!loopPending){
+      loopPending = true;
+      const i = currentIndex;
+      audio.pause();
+      setTimeout(()=>{
+        loopPending = false;
+        if(el('loop').checked && currentIndex===i && sentences[i]){
+          audio.currentTime = sentences[i].start;
+          audio.play().catch(()=>{});
+        }
+      }, parseFloat(el('gap').value)*1000);
+    }
+  }
+});
+audio.addEventListener('loadedmetadata', ()=>{
+  el('seek').max = audio.duration || 100;
+  el('seek').value = 0;
+});
+audio.addEventListener('ended', ()=>{ el('playBtn').textContent = '▶'; });
+el('seek').addEventListener('input', e=>{
+  if(!isFinite(audio.duration)) return;
+  audio.currentTime = parseFloat(e.target.value);
+});
+el('playBtn').addEventListener('click', playPause);
+el('prevBtn').addEventListener('click', ()=>playSentence(Math.max(0, currentIndex-1)));
+el('nextBtn').addEventListener('click', ()=>playSentence(Math.min(sentences.length-1, currentIndex+1)));
+el('replayBtn').addEventListener('click', ()=>playSentence(currentIndex));
+el('rate').addEventListener('change', ()=>{ audio.playbackRate = parseFloat(el('rate').value); });
+
+/* ---------- 录音 / A-B ---------- */
+async function toggleRecord(){
+  const btn = el('recBtn');
+  if(rec && rec.state==='recording'){ rec.stop(); return; }
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
+    toast('当前环境不支持录音，请通过 bat 用 localhost 打开'); return;
+  }
+  try{
+    recStream = await navigator.mediaDevices.getUserMedia({audio:true});
+  }catch(err){
+    toast('麦克风不可用：' + (err && err.message ? err.message : String(err))); return;
+  }
+  try{
+    rec = new MediaRecorder(recStream);
+  }catch(err){
+    recStream.getTracks().forEach(t=>t.stop());
+    toast('MediaRecorder 初始化失败：' + err.message); return;
+  }
+  recChunks = [];
+  rec.ondataavailable = e=>{ if(e.data.size) recChunks.push(e.data); };
+  rec.onstop = ()=>{
+    const blob = new Blob(recChunks, {type:rec.mimeType || 'audio/webm'});
+    if(recUrl) URL.revokeObjectURL(recUrl);
+    recUrl = URL.createObjectURL(blob);
+    el('recAudio').src = recUrl;
+    if(recStream) recStream.getTracks().forEach(t=>t.stop());
+    btn.textContent = '● 录音';
+    btn.classList.remove('recording');
+    toast('录音完成，点「我的」回放，或点「A/B 对比」');
+  };
+  rec.start();
+  btn.textContent = '■ 停止';
+  btn.classList.add('recording');
+  toast('录音中... 再按一次停止');
+}
+el('recBtn').addEventListener('click', toggleRecord);
+el('myBtn').addEventListener('click', ()=>{
+  if(!recUrl){ toast('还没有录音'); return; }
+  const r = new Audio(recUrl);
+  r.playbackRate = parseFloat(el('rate').value);
+  r.play().catch(()=>{});
+});
+el('abBtn').addEventListener('click', ()=>{
+  if(!recUrl){ toast('还没有录音'); return; }
+  if(currentIndex<0 || !sentences[currentIndex]){ toast('先选一句'); return; }
+  audio.pause();
+  const s = sentences[currentIndex];
+  audio.currentTime = s.start;
+  audio.playbackRate = parseFloat(el('rate').value);
+  audio.play().catch(()=>{});
+  const durMs = Math.max(300, (s.end - s.start)*1000 + 250);
+  setTimeout(()=>{
+    audio.pause();
+    const r = new Audio(recUrl);
+    r.play().catch(()=>{});
+  }, durMs);
+});
+
+/* ---------- 方案库（磁盘）：列出 / 保存 / 载入 / 删除 ---------- */
+let diskPacks = [];
+async function refreshPacks(keepId, quiet){
+  const sel = el('projSel');
+  let packs;
+  try{
+    const r = await api('/api/packs');
+    packs = r.packs || [];
+  }catch(err){
+    sel.innerHTML='<option value="">— 磁盘服务未启动，请用 bat 打开 —</option>';
+    el('projMeta').textContent='无法连接本地服务。请关闭本页，双击「一键打开.bat」重新启动。';
+    return [];
+  }
+  diskPacks = packs;
+  const prev = keepId!=null ? String(keepId) : sel.value;
+  sel.innerHTML='<option value="">— 选择已保存的方案 —</option>';
+  packs.forEach(p=>{
+    const o=document.createElement('option');
+    o.value = p.id;
+    const mb = p.audioSize ? (p.audioSize/1048576).toFixed(1)+'MB' : '';
+    o.textContent = p.name + ' · ' + (p.sentences||[]).length + '句 · ' + mb;
+    sel.appendChild(o);
+  });
+  if(prev && packs.some(p=>String(p.id)===prev)) sel.value = prev;
+  el('projCount').textContent = packs.length + ' 套';
+  const total = packs.reduce((a,p)=>a+(p.audioSize||0),0);
+  el('projMeta').textContent = packs.length
+    ? '共 ' + packs.length + ' 套 / ' + (total/1048576).toFixed(1) +
+      ' MB，存放于本文件夹下的「方案库」目录。'
+    : '方案将存放在本文件夹下的「方案库」目录（真实文件，可直接查看/备份）。';
+  if(!quiet && keepId!=null) toast('方案库已刷新');
+  // 检查是否有旧浏览器数据可迁移
+  checkLegacy();
+  return packs;
+}
+async function postPack(pack){
+  const body = {
+    id: pack.id, name: pack.name,
+    audioName: pack.audioName, audioType: pack.audioType,
+    text: pack.text, sentences: pack.sentences, settings: pack.settings,
+    createdAt: pack.createdAt, updatedAt: pack.updatedAt,
+    audioBase64: ''
+  };
+  if(pack.audioBlob){
+    const ab = await pack.audioBlob.arrayBuffer();
+    body.audioBase64 = b64encode(ab);
+  }
+  return api('/api/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+}
+async function savePack(asNew){
+  if(!audioFile){ toast('请先选择音频'); return; }
+  let id, name, createdAt;
+  if(asNew || !activePackId){
+    const def = (audioFile.name||'').replace(/\.[^.]+$/,'');
+    const input = prompt('给这套素材起个名字：', def);
+    if(input===null) return;
+    id = newPackId(); name = input.trim()||def; createdAt = Date.now();
+  }else{
+    const old = diskPacks.find(p=>String(p.id)===String(activePackId));
+    id = activePackId; name = old ? old.name : '未命名'; createdAt = old ? old.createdAt : Date.now();
+  }
+  const pack = {
+    id, name, createdAt, updatedAt:Date.now(),
+    audioBlob: audioFile, audioName: audioFile.name, audioType: audioFile.type||'audio/mpeg',
+    text: cleanMarkdown(el('text').value),
+    sentences: sentences.map(s=>({text:s.text, start:+s.start.toFixed(3), end:+s.end.toFixed(3)})),
+    settings: {
+      thresh: el('thresh').value, minSil: el('minSil').value,
+      rate: el('rate').value, gap: el('gap').value, loop: el('loop').checked
+    }
+  };
+  const btn = el('projSaveBtn');
+  btn.disabled = true;
+  try{
+    toast('正在写入磁盘...');
+    await postPack(pack);
+    activePackId = id;
+    await refreshPacks(id, true);
+    toast('已保存到「方案库/」：' + name);
+  }catch(err){ toast('保存失败：' + (err && err.message ? err.message : String(err))); }
+  finally{ btn.disabled = false; }
+}
+async function loadPack(){
+  const id = el('projSel').value;
+  if(!id){ toast('请先选择一个方案'); return; }
+  try{
+    const [p, ab] = await Promise.all([
+      api('/api/pack?id='+encodeURIComponent(id)),
+      fetch('/api/audio?id='+encodeURIComponent(id)).then(r=>{
+        if(!r.ok) throw new Error('音频文件缺失');
+        return r.arrayBuffer();
+      })
+    ]);
+    audio.pause();
+    const st = p.settings || {};
+    if(st.thresh!=null) el('thresh').value = st.thresh;
+    if(st.minSil!=null) el('minSil').value = st.minSil;
+    if(st.rate!=null) el('rate').value = st.rate;
+    if(st.gap!=null) el('gap').value = st.gap;
+    if(st.loop!=null) el('loop').checked = !!st.loop;
+    el('text').value = p.text || '';
+    const sents = (p.sentences||[]).map(s=>({text:s.text, start:+s.start, end:+s.end}));
+    const f = new File([ab], p.audioName||'audio', {type:p.audioType||'audio/*'});
+    await setAudioFile(f, {keep:true, silent:true, sentences:sents});
+    activePackId = id;
+    el('projSel').value = String(id);
+    toast('已载入「' + p.name + '」：' + sentences.length + ' 句，时间轴已就绪');
+    if(window.innerWidth<=900) switchTab('reader');
+  }catch(err){ toast('载入失败：' + (err && err.message ? err.message : String(err))); }
+}
+async function deletePack(){
+  const id = el('projSel').value;
+  if(!id){ toast('请先选择一个方案'); return; }
+  if(!confirm('确定删除这个方案？磁盘上的音频和时间轴会一起删除，无法恢复。')) return;
+  try{
+    await api('/api/delete?id='+encodeURIComponent(id), {method:'DELETE'});
+    if(String(activePackId)===String(id)) activePackId=null;
+    await refreshPacks();
+    toast('方案已从磁盘删除');
+  }catch(err){ toast('删除失败：' + (err && err.message ? err.message : String(err))); }
+}
+
+/* ---------- 旧浏览器数据迁移 ---------- */
+let legacyCount = 0;
+async function checkLegacy(){
+  try{
+    const olds = await dbAll();
+    legacyCount = olds.length;
+  }catch(e){ legacyCount = 0; }
+  el('migrateRow').style.display = legacyCount ? '' : 'none';
+  if(legacyCount) el('projMigrateBtn').textContent = '⬆ 迁移旧数据到方案库（' + legacyCount + ' 套）';
+}
+async function migrateLegacy(){
+  let olds;
+  try{ olds = await dbAll(); }catch(e){ toast('读取旧数据失败'); return; }
+  if(!olds.length){ toast('没有需要迁移的旧数据'); return; }
+  if(!confirm('将浏览器里存的 ' + olds.length + ' 套方案搬到「方案库」文件夹？\n迁移完成后会删除浏览器里的旧副本。')) return;
+  const btn = el('projMigrateBtn');
+  btn.disabled = true;
+  let ok=0;
+  try{
+    for(let i=0;i<olds.length;i++){
+      const p = olds[i];
+      toast('迁移中 ' + (i+1) + '/' + olds.length + '：' + (p.name||''));
+      await postPack({
+        id: newPackId(), name: p.name||'未命名',
+        createdAt: p.createdAt||Date.now(), updatedAt: p.updatedAt||Date.now(),
+        audioBlob: p.audioBlob||null, audioName: p.audioName||'', audioType: p.audioType||'audio/mpeg',
+        text: p.text||'', sentences: p.sentences||[], settings: p.settings||{}
+      });
+      ok++;
+    }
+    await refreshPacks(null, true);
+    // 清空旧数据
+    await openDB().then(d=>new Promise((res,rej)=>{
+      const t=d.transaction('packs','readwrite');
+      t.objectStore('packs').clear();
+      t.oncomplete=()=>res(); t.onerror=()=>rej(t.error);
+    }));
+    await checkLegacy();
+    toast('已迁移 ' + ok + ' 套到方案库，浏览器旧副本已清除');
+  }catch(err){
+    toast('迁移中断：已成功 ' + ok + ' 套，' + (err && err.message ? err.message : String(err)));
+  }finally{ btn.disabled = false; }
+}
+el('projSaveBtn').addEventListener('click', ()=>savePack(true));
+el('projUpdateBtn').addEventListener('click', ()=>savePack(false));
+el('projLoadBtn').addEventListener('click', loadPack);
+el('projDelBtn').addEventListener('click', deletePack);
+el('projMigrateBtn').addEventListener('click', migrateLegacy);
+refreshPacks();
+
+/* ---------- 时间轴 JSON ---------- */
+el('exportBtn').addEventListener('click', ()=>{
+  if(!sentences.length){ toast('还没有句子'); return; }
+  const data = {
+    app:'shadow-reader', version:2,
+    audio: audioFile ? audioFile.name : '',
+    duration: waveBuf ? +waveBuf.duration.toFixed(3) : 0,
+    sentences: sentences.map(s=>({ text:s.text, start:+s.start.toFixed(3), end:+s.end.toFixed(3) }))
+  };
+  const blob = new Blob([JSON.stringify(data,null,2)], {type:'application/json'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (audioFile ? audioFile.name.replace(/\.[^.]+$/,'') : 'timeline') + '.timeline.json';
+  a.click();
+  toast('时间轴已导出');
+});
+el('importBtn').addEventListener('click', ()=>el('jsonFile').click());
+el('jsonFile').addEventListener('change', async e=>{
+  const f = e.target.files[0];
+  if(!f) return;
+  try{
+    const data = JSON.parse(await f.text());
+    const arr = data.sentences || data;
+    if(!Array.isArray(arr) || !arr.length) throw new Error('文件中没有句子数组');
+    sentences = arr.map(x=>({
+      text: cleanMarkdown(String(x.text||'')),
+      start: parseFloat(x.start)||0,
+      end: parseFloat(x.end)||0
+    }));
+    currentIndex = -1;
+    renderSentences();
+    if(data.audio && audioFile && data.audio !== audioFile.name){
+      toast('注意：此时间轴来自「' + data.audio + '」，与当前音频不同，需重新对齐');
+    }else if(data.audio && !audioFile){
+      toast('已导入 ' + sentences.length + ' 句，请载入同名音频「' + data.audio + '」');
+    }else{
+      toast('已导入 ' + sentences.length + ' 句时间轴');
+    }
+  }catch(err){
+    toast('导入失败：' + err.message);
+  }
+  e.target.value = '';
+});
+
+/* ---------- 快捷键 ---------- */
+document.addEventListener('keydown', e=>{
+  const tag = (e.target && e.target.tagName || '').toLowerCase();
+  if(tag==='textarea' || tag==='input' || tag==='select') return;
+  if(e.code==='Space'){ e.preventDefault(); playPause(); }
+  else if(e.code==='ArrowLeft'){ e.preventDefault(); playSentence(Math.max(0,currentIndex-1)); }
+  else if(e.code==='ArrowRight'){ e.preventDefault(); playSentence(Math.min(sentences.length-1,currentIndex+1)); }
+  else if(e.key==='r' || e.key==='R'){ e.preventDefault(); toggleRecord(); }
+  else if(e.key==='l' || e.key==='L'){ e.preventDefault(); el('loop').checked = !el('loop').checked; toast('单句循环：' + (el('loop').checked?'开':'关')); }
+});
+renderSentences();
+
+/* ---------- 移动端：Tab 切换与更多面板 ---------- */
+function switchTab(name){
+  document.querySelectorAll('#mobileTabs button').forEach(b=>{
+    b.classList.toggle('active', b.dataset.tab===name);
+  });
+  el('panelMaterial').classList.toggle('hidden-mobile', name!=='material');
+  el('panelReader').classList.toggle('hidden-mobile', name!=='reader');
+  if(name==='reader'){
+    // 面板隐藏时 canvas 宽度为 0，显示后必须重算峰值再绘制
+    requestAnimationFrame(()=>{ if(waveBuf){ prepareWave(); drawWave(); } });
+  }
+}
+document.querySelectorAll('#mobileTabs button').forEach(b=>{
+  b.addEventListener('click', ()=>switchTab(b.dataset.tab));
+});
+el('moreBtn').addEventListener('click', ()=>{
+  const p = el('ctlExtra');
+  p.classList.toggle('open');
+  el('moreBtn').textContent = p.classList.contains('open') ? '更多 ▾' : '更多 ▴';
+});
+</script>
+</body>
+</html>
