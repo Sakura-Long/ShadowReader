@@ -1,0 +1,13 @@
+{
+  "appId": "com.shadowreader.app",
+  "appName": "逐句跟读",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "Filesystem": {
+      "group": "shadow_reader"
+    }
+  }
+}

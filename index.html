@@ -343,6 +343,99 @@ function newPackId(){
   return 'p' + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
 }
 
+/* ---------- 统一存储层：桌面走 HTTP API，App 走 Capacitor Filesystem ----------
+   两种模式共用同一套方案目录结构：方案库/<id>/pack.json + <音频原文件>
+--------------------------------------------------------------------------- */
+const PACK_ROOT = '方案库';
+function isNative(){
+  return !!(window.Capacitor && typeof window.Capacitor.isNativePlatform==='function'
+            && window.Capacitor.isNativePlatform());
+}
+function fsPlugin(){
+  return (isNative() && window.Capacitor.Plugins) ? window.Capacitor.Plugins.Filesystem : null;
+}
+function fsPath(id, file){
+  return PACK_ROOT + '/' + id + (file ? '/' + file : '');
+}
+const Store = {
+  async list(){
+    if(!isNative()) return (await api('/api/packs')).packs || [];
+    const FS = fsPlugin();
+    if(!FS) throw new Error('文件系统插件不可用');
+    let entries;
+    try{ entries = await FS.readdir({path:PACK_ROOT, directory:'DATA'}); }
+    catch(e){ return []; }
+    const packs=[];
+    for(const ent of (entries.files||[])){
+      if(ent.type!=='directory') continue;
+      try{
+        const txt = await FS.readFile({path:fsPath(ent.name,'pack.json'), directory:'DATA', encoding:'utf8'});
+        const meta = JSON.parse(txt.data);
+        let audioSize=0;
+        try{
+          const sub = await FS.readdir({path:fsPath(ent.name), directory:'DATA'});
+          for(const f of (sub.files||[])){ if(f.name!=='pack.json'){ audioSize=f.size||0; break; } }
+        }catch(e){}
+        packs.push(Object.assign({id:ent.name}, meta, {audioSize}));
+      }catch(e){}
+    }
+    packs.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
+    return packs;
+  },
+  async save(pack){
+    if(!isNative()){
+      const body = {
+        id:pack.id, name:pack.name, audioName:pack.audioName, audioType:pack.audioType,
+        text:pack.text, sentences:pack.sentences, settings:pack.settings,
+        createdAt:pack.createdAt, updatedAt:pack.updatedAt, audioBase64:''
+      };
+      if(pack.audioBlob){ body.audioBase64 = b64encode(await pack.audioBlob.arrayBuffer()); }
+      return api('/api/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+    }
+    const FS = fsPlugin();
+    if(!FS) throw new Error('文件系统插件不可用');
+    await FS.mkdir({path:fsPath(pack.id), directory:'DATA', recursive:true});
+    const meta = {
+      name:pack.name, text:pack.text, sentences:pack.sentences, settings:pack.settings,
+      createdAt:pack.createdAt, updatedAt:pack.updatedAt,
+      audioName:pack.audioName, audioType:pack.audioType
+    };
+    await FS.writeFile({path:fsPath(pack.id,'pack.json'), directory:'DATA',
+                        data:JSON.stringify(meta), encoding:'utf8'});
+    if(pack.audioBlob){
+      const b64 = b64encode(await pack.audioBlob.arrayBuffer());
+      await FS.writeFile({path:fsPath(pack.id, pack.audioName||'audio'), directory:'DATA', data:b64});
+    }
+  },
+  async load(id){
+    if(!isNative()){
+      const p = await api('/api/pack?id='+encodeURIComponent(id));
+      const ab = await fetch('/api/audio?id='+encodeURIComponent(id)).then(r=>{
+        if(!r.ok) throw new Error('音频文件缺失');
+        return r.arrayBuffer();
+      });
+      return {pack:p, audio:ab};
+    }
+    const FS = fsPlugin();
+    if(!FS) throw new Error('文件系统插件不可用');
+    const txt = await FS.readFile({path:fsPath(id,'pack.json'), directory:'DATA', encoding:'utf8'});
+    const pack = JSON.parse(txt.data);
+    pack.id = id;
+    let ab = null;
+    try{
+      const r = await FS.readFile({path:fsPath(id, pack.audioName||'audio'), directory:'DATA'});
+      ab = b64decode(r.data);
+    }catch(e){}
+    return {pack, audio:ab};
+  },
+  async remove(id){
+    if(!isNative()) return api('/api/delete?id='+encodeURIComponent(id), {method:'DELETE'});
+    const FS = fsPlugin();
+    if(!FS) throw new Error('文件系统插件不可用');
+    await FS.rmdir({path:fsPath(id), directory:'DATA', recursive:true});
+  }
+};
+
 /* ---------- 旧浏览器数据（IndexedDB，仅用于迁移） ---------- */
 const DB_NAME='shadow-reader', DB_VER=1;
 let db=null;
@@ -1100,11 +1193,12 @@ async function refreshPacks(keepId, quiet){
   const sel = el('projSel');
   let packs;
   try{
-    const r = await api('/api/packs');
-    packs = r.packs || [];
+    packs = await Store.list();
   }catch(err){
-    sel.innerHTML='<option value="">— 磁盘服务未启动，请用 bat 打开 —</option>';
-    el('projMeta').textContent='无法连接本地服务。请关闭本页，双击「一键打开.bat」重新启动。';
+    sel.innerHTML='<option value="">— 方案库不可用 —</option>';
+    el('projMeta').textContent = isNative()
+      ? '读取方案库失败：' + (err && err.message ? err.message : String(err))
+      : '无法连接本地服务。请关闭本页，双击「一键打开.bat」重新启动。';
     return [];
   }
   diskPacks = packs;
@@ -1130,18 +1224,7 @@ async function refreshPacks(keepId, quiet){
   return packs;
 }
 async function postPack(pack){
-  const body = {
-    id: pack.id, name: pack.name,
-    audioName: pack.audioName, audioType: pack.audioType,
-    text: pack.text, sentences: pack.sentences, settings: pack.settings,
-    createdAt: pack.createdAt, updatedAt: pack.updatedAt,
-    audioBase64: ''
-  };
-  if(pack.audioBlob){
-    const ab = await pack.audioBlob.arrayBuffer();
-    body.audioBase64 = b64encode(ab);
-  }
-  return api('/api/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  return Store.save(pack);
 }
 async function savePack(asNew){
   if(!audioFile){ toast('请先选择音频'); return; }
@@ -1180,13 +1263,8 @@ async function loadPack(){
   const id = el('projSel').value;
   if(!id){ toast('请先选择一个方案'); return; }
   try{
-    const [p, ab] = await Promise.all([
-      api('/api/pack?id='+encodeURIComponent(id)),
-      fetch('/api/audio?id='+encodeURIComponent(id)).then(r=>{
-        if(!r.ok) throw new Error('音频文件缺失');
-        return r.arrayBuffer();
-      })
-    ]);
+    const loaded = await Store.load(id);
+    const p = loaded.pack, ab = loaded.audio;
     audio.pause();
     const st = p.settings || {};
     if(st.thresh!=null) el('thresh').value = st.thresh;
@@ -1196,8 +1274,13 @@ async function loadPack(){
     if(st.loop!=null) el('loop').checked = !!st.loop;
     el('text').value = p.text || '';
     const sents = (p.sentences||[]).map(s=>({text:s.text, start:+s.start, end:+s.end}));
-    const f = new File([ab], p.audioName||'audio', {type:p.audioType||'audio/*'});
-    await setAudioFile(f, {keep:true, silent:true, sentences:sents});
+    if(ab){
+      const f = new File([ab], p.audioName||'audio', {type:p.audioType||'audio/*'});
+      await setAudioFile(f, {keep:true, silent:true, sentences:sents});
+    }else{
+      sentences = sents; currentIndex = -1; renderSentences();
+      toast('时间轴已载入，但该方案的音频文件缺失，请重新选择音频');
+    }
     activePackId = id;
     el('projSel').value = String(id);
     toast('已载入「' + p.name + '」：' + sentences.length + ' 句，时间轴已就绪');
@@ -1207,12 +1290,12 @@ async function loadPack(){
 async function deletePack(){
   const id = el('projSel').value;
   if(!id){ toast('请先选择一个方案'); return; }
-  if(!confirm('确定删除这个方案？磁盘上的音频和时间轴会一起删除，无法恢复。')) return;
+  if(!confirm('确定删除这个方案？音频和时间轴会一起删除，无法恢复。')) return;
   try{
-    await api('/api/delete?id='+encodeURIComponent(id), {method:'DELETE'});
+    await Store.remove(id);
     if(String(activePackId)===String(id)) activePackId=null;
     await refreshPacks();
-    toast('方案已从磁盘删除');
+    toast('方案已删除');
   }catch(err){ toast('删除失败：' + (err && err.message ? err.message : String(err))); }
 }
 

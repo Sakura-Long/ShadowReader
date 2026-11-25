@@ -1,0 +1,19 @@
+{
+  "name": "shadow-reader",
+  "version": "1.0.0",
+  "private": true,
+  "description": "逐句跟读工具 - 桌面 Web + Android App",
+  "scripts": {
+    "cap:sync": "cap sync android",
+    "cap:open": "cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "@capacitor/filesystem": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.0.0",
+    "esbuild": "^0.28.2"
+  }
+}

@@ -15,9 +15,23 @@ dist/
 build/
 .gradle/
 
+# App 构建产物（www 可由 node build-app.js 重建；APK 自行分发）
+www/
+APP安装包/
+
+# Android 工程（本机路径与构建产物不入库）
+android/local.properties
+android/.gradle/
+android/app/build/
+android/build/
+android/.idea/
+*.iml
+# 保留 gradle-wrapper.jar（用 ! 强制纳入，避免被通用规则误排除）
+
 # 临时验证文件
 _check.js
 *_test.js
+_make_bat.py
 *.tmp
 
 # 系统文件
