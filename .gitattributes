@@ -1,0 +1,8 @@
+* text=auto
+# bat 为 GBK + CRLF，禁止 git 转换换行或编码
+*.bat binary
+*.cmd binary
+*.html text eol=lf
+*.py text eol=lf
+*.json text eol=lf
+*.md text eol=lf
