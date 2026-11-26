@@ -120,9 +120,10 @@ JAVA_HOME=/d/Tools/JDK/jdk-21.0.13.1 gradlew assembleDebug --no-daemon
 | v1.0 | 2026-11-26 | `a557fa7` | 首个 APK：功能版，深色主题 |
 | v1.1 | 2026-11-26 | `b45b905` | 界面美化：明暗/跟随系统主题、背景图自适配、设置落盘 |
 | v1.2 | 2026-11-26 | `39b203c` + `2b86712` | 修复全面屏顶部按钮被状态栏遮挡（Android 15 edge-to-edge） |
-| v1.2 | 2026-11-26 | `6b217eb` | 版本号一致性修正（versionCode 3 / versionName 1.2）+ 本 README |
+| v1.2 | 2026-11-26 | `6b217eb` 起 | 版本号一致性修正（versionCode 3 / versionName 1.2）+ 本 README；后续为文档微调 |
 
-查看完整历史：`git log --oneline --decorate`。
+> 表中 hash 为对应版本的起始提交；README 自身的后续微调提交不单列。
+> 查看完整历史：`git log --oneline --decorate`。
 
 ---
 
