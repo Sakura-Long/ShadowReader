@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>逐句跟读 · Shadow Reader</title>
 <style>
 /* ============ 主题令牌：深色为默认，浅色由 data-theme 切换 ============ */
@@ -65,7 +65,8 @@ body{margin:0;color:var(--text);background:transparent;
 #bgLayer{position:fixed;inset:0;z-index:0;background-size:cover;background-position:center;
   background-repeat:no-repeat;opacity:var(--bg-opacity);pointer-events:none;
   transition:opacity .25s}
-.app{position:relative;z-index:1;max-width:1280px;margin:0 auto;padding:20px 20px 130px}
+.app{position:relative;z-index:1;max-width:1280px;margin:0 auto;
+  padding:calc(20px + env(safe-area-inset-top)) 20px calc(130px + env(safe-area-inset-bottom))}
 header{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:18px;flex-wrap:wrap}
 .brand{display:flex;align-items:center;gap:12px;min-width:0}
 .brand-mark{display:grid;place-items:center;width:40px;height:40px;flex-shrink:0;
@@ -158,7 +159,8 @@ button.recording{background:var(--danger);border-color:transparent;color:#fff;an
 .sentence .ops{grid-column:2/-1;display:flex;gap:6px;margin-top:5px;flex-wrap:wrap}
 .sentence .ops button{padding:4px 9px;font-size:11px}
 /* ---------- 悬浮控制条 ---------- */
-.controls{position:fixed;bottom:0;left:0;right:0;z-index:30;padding:0 18px 16px;pointer-events:none}
+.controls{position:fixed;bottom:0;left:0;right:0;z-index:30;
+  padding:0 18px calc(16px + env(safe-area-inset-bottom));pointer-events:none}
 .controls-inner{pointer-events:auto;max-width:1240px;margin:0 auto;display:flex;gap:14px;
   align-items:center;flex-wrap:wrap;background:var(--panel-bg);border:1px solid var(--border);
   border-radius:18px;padding:11px 17px;box-shadow:var(--shadow);backdrop-filter:blur(18px) saturate(1.3)}
@@ -233,7 +235,7 @@ html[data-theme="light"] .modal{background:rgba(226,233,244,.6)}
 ::-webkit-scrollbar-track{background:transparent}
 ::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:99px}
 @media(max-width:900px){
-  .app{padding:12px 11px 205px}
+  .app{padding:calc(12px + env(safe-area-inset-top)) 11px calc(205px + env(safe-area-inset-bottom))}
   header{margin-bottom:12px}
   h1{font-size:18px}
   .sub{display:none}
@@ -1678,6 +1680,16 @@ function applyAppearance(){
     rootStyle.removeProperty('--on-accent');
   }
   el('themeQuick').title = theme === 'dark' ? '切换到浅色模式' : '切换到深色模式';
+  // 原生端：状态栏背景与图标颜色跟随应用主题，避免顶部割裂
+  const SB = isNative() ? window.ShadowStatusBar : null;
+  if(SB){
+    try{
+      SB.setOverlaysWebView({overlay:false}).catch(()=>{});
+      SB.setBackgroundColor({color: theme === 'dark' ? '#0b0e14' : '#eef2f8'}).catch(()=>{});
+      // Style.Dark = 浅色文字配深色背景；Style.Light = 深色文字配浅色背景
+      SB.setStyle({style: theme === 'dark' ? 'DARK' : 'LIGHT'}).catch(()=>{});
+    }catch(e){}
+  }
   refreshWaveColors();
   drawWave();
 }
