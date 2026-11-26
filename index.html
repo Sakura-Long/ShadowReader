@@ -5,148 +5,288 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>逐句跟读 · Shadow Reader</title>
 <style>
+/* ============ 主题令牌：深色为默认，浅色由 data-theme 切换 ============ */
 :root{
-  --bg:#0e1014; --panel:#161a22; --card:#1c212b; --border:#2a313d;
-  --text:#e8ebf2; --muted:#8b95a8; --accent:#5b9cf8; --green:#35c99f;
-  --red:#e06c75; --yellow:#e5b567;
+  color-scheme:dark;
+  --accent-rgb:110,168,255;
+  --accent:rgb(var(--accent-rgb));
+  --accent-soft:rgba(var(--accent-rgb),.14);
+  --accent-line:rgba(var(--accent-rgb),.45);
+  --on-accent:#081427;
+  --page:#0b0e14;
+  --panel-bg:rgba(21,26,35,.9);
+  --card:rgba(30,36,47,.74);
+  --card-2:rgba(38,45,58,.66);
+  --input:rgba(12,16,23,.72);
+  --border:rgba(255,255,255,.09);
+  --border-strong:rgba(255,255,255,.17);
+  --text:#e9edf5; --muted:#98a3b7; --faint:#6f7a8f;
+  --success:#3dcfa3; --danger:#f0757e; --warn:#e9bc75;
+  --shadow:0 14px 36px rgba(0,0,0,.34);
+  --shadow-sm:0 4px 14px rgba(0,0,0,.24);
+  --radius:16px;
+  --bg-opacity:.18;
+  --wave-bg:#0e131b; --wave-grid:rgba(255,255,255,.08);
+  --wave-text:rgba(255,255,255,.5); --wave-peak:rgb(var(--accent-rgb));
+  --cut:#f0757e; --playhead:#3dcfa3;
+  --band-odd:rgba(255,255,255,.022); --band-even:rgba(255,255,255,.05);
+  --band-active:rgba(var(--accent-rgb),.16);
 }
+html[data-theme="light"]{
+  color-scheme:light;
+  --accent-rgb:52,110,214;
+  --on-accent:#ffffff;
+  --page:#eef2f8;
+  --panel-bg:rgba(255,255,255,.9);
+  --card:rgba(255,255,255,.74);
+  --card-2:rgba(244,248,255,.88);
+  --input:rgba(255,255,255,.92);
+  --border:rgba(28,45,75,.1);
+  --border-strong:rgba(28,45,75,.2);
+  --text:#1b2738; --muted:#5f6d84; --faint:#8b97a9;
+  --success:#159b74; --danger:#d5545f; --warn:#b8862e;
+  --shadow:0 14px 36px rgba(31,52,88,.15);
+  --shadow-sm:0 4px 14px rgba(31,52,88,.1);
+  --wave-bg:#f7f9fd; --wave-grid:rgba(28,45,75,.1);
+  --wave-text:rgba(28,45,75,.55); --wave-peak:rgba(var(--accent-rgb),.88);
+  --cut:#d5545f; --playhead:#159b74;
+  --band-odd:rgba(40,80,140,.025); --band-even:rgba(40,80,140,.055);
+  --band-active:rgba(var(--accent-rgb),.14);
+}
+/* 有背景图时降低面板不透明度，形成磨砂玻璃效果 */
+body.has-bg{--panel-bg:rgba(20,25,34,.76);--card:rgba(30,36,48,.66);--input:rgba(12,16,23,.66)}
+html[data-theme="light"] body.has-bg{--panel-bg:rgba(255,255,255,.76);--card:rgba(255,255,255,.64);--input:rgba(255,255,255,.72)}
+
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--text);
-  font-family:"Segoe UI","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.5}
-.app{max-width:1280px;margin:0 auto;padding:18px 20px 120px}
-header{display:flex;align-items:baseline;gap:14px;margin-bottom:16px;flex-wrap:wrap}
-h1{font-size:21px;margin:0;font-weight:600;letter-spacing:.5px}
-.sub{color:var(--muted);font-size:12px}
-main{display:grid;grid-template-columns:370px 1fr;gap:16px}
-.panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:16px}
-.panel h2{font-size:13px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);
-  margin:0 0 12px;font-weight:600}
-.drop{border:2px dashed var(--border);border-radius:10px;padding:22px 12px;text-align:center;
-  color:var(--muted);cursor:pointer;transition:.15s;background:var(--card)}
-.drop:hover,.drop.over{border-color:var(--accent);color:var(--text);background:#1b2536}
+html{background:var(--page)}
+body{margin:0;color:var(--text);background:transparent;
+  font-family:"Segoe UI","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.55;
+  transition:color .2s,background-color .2s}
+#bgLayer{position:fixed;inset:0;z-index:0;background-size:cover;background-position:center;
+  background-repeat:no-repeat;opacity:var(--bg-opacity);pointer-events:none;
+  transition:opacity .25s}
+.app{position:relative;z-index:1;max-width:1280px;margin:0 auto;padding:20px 20px 130px}
+header{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:18px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.brand-mark{display:grid;place-items:center;width:40px;height:40px;flex-shrink:0;
+  border-radius:12px;background:linear-gradient(140deg,var(--accent),rgba(var(--accent-rgb),.55));
+  color:var(--on-accent);font-weight:800;font-size:14px;letter-spacing:.5px;
+  box-shadow:0 6px 18px rgba(var(--accent-rgb),.3)}
+h1{font-size:20px;margin:0;font-weight:700;letter-spacing:.3px;line-height:1.25}
+.sub{color:var(--muted);font-size:11.5px;line-height:1.4}
+.head-actions{display:flex;gap:8px;flex-shrink:0}
+.icon-btn{display:grid;place-items:center;width:38px;height:38px;padding:0;
+  background:var(--panel-bg);border:1px solid var(--border);border-radius:11px;
+  color:var(--muted);box-shadow:var(--shadow-sm);backdrop-filter:blur(12px)}
+.icon-btn:hover{color:var(--accent);border-color:var(--accent-line);transform:translateY(-1px)}
+main{display:grid;grid-template-columns:370px 1fr;gap:16px;align-items:start}
+.panel{background:var(--panel-bg);border:1px solid var(--border);border-radius:var(--radius);
+  padding:18px;box-shadow:var(--shadow);backdrop-filter:blur(16px) saturate(1.25)}
+.panel h2{font-size:12px;text-transform:uppercase;letter-spacing:1.1px;color:var(--muted);
+  margin:0 0 13px;font-weight:700;display:flex;align-items:center;gap:8px}
+.panel h2::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--accent);
+  box-shadow:0 0 0 4px var(--accent-soft);flex-shrink:0}
+.drop{border:1.5px dashed var(--border-strong);border-radius:13px;padding:26px 12px;
+  text-align:center;color:var(--muted);cursor:pointer;background:var(--card);
+  transition:.18s;line-height:1.7}
+.drop:hover,.drop.over{border-color:var(--accent);color:var(--text);
+  background:var(--accent-soft);transform:translateY(-1px)}
 .drop b{color:var(--accent)}
-#audioName{font-size:12px;color:var(--green);margin-top:8px;word-break:break-all;min-height:18px}
-textarea{width:100%;height:150px;background:var(--card);color:var(--text);border:1px solid var(--border);
-  border-radius:8px;padding:10px;resize:vertical;font-family:inherit;font-size:13px;line-height:1.6}
-textarea:focus{outline:none;border-color:var(--accent)}
+#audioName{font-size:12px;color:var(--success);margin-top:9px;word-break:break-all;min-height:18px}
+textarea{width:100%;height:150px;background:var(--input);color:var(--text);border:1px solid var(--border);
+  border-radius:11px;padding:11px 12px;resize:vertical;font-family:inherit;font-size:13px;line-height:1.6;
+  transition:border-color .15s,box-shadow .15s}
+textarea:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
 .row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-button{background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:7px;
-  padding:7px 11px;cursor:pointer;font-family:inherit;font-size:12px;transition:.12s}
-button:hover{border-color:var(--accent);color:var(--accent)}
-button.primary{background:var(--accent);border-color:var(--accent);color:#08121f;font-weight:600}
-button.primary:hover{filter:brightness(1.12);color:#08121f}
-button.green{background:var(--green);border-color:var(--green);color:#07231a;font-weight:600}
-button.recording{background:var(--red);border-color:var(--red);color:#fff;animation:pulse 1s infinite}
+button{background:var(--card-2);color:var(--text);border:1px solid var(--border);border-radius:9px;
+  padding:8px 12px;cursor:pointer;font-family:inherit;font-size:12px;font-weight:500;
+  transition:.14s;box-shadow:var(--shadow-sm)}
+button:hover{border-color:var(--accent-line);color:var(--accent);transform:translateY(-1px)}
+button:active{transform:translateY(0)}
+button:disabled{opacity:.45;cursor:not-allowed;transform:none}
+button.primary{background:linear-gradient(135deg,var(--accent),rgba(var(--accent-rgb),.75));
+  border-color:transparent;color:var(--on-accent);font-weight:700}
+button.primary:hover{filter:brightness(1.1);color:var(--on-accent);box-shadow:0 6px 18px rgba(var(--accent-rgb),.32)}
+button.green{background:linear-gradient(135deg,var(--success),rgba(61,207,163,.7));
+  border-color:transparent;color:#06251b;font-weight:700}
+html[data-theme="light"] button.green{color:#fff}
+button.recording{background:var(--danger);border-color:transparent;color:#fff;animation:pulse 1s infinite}
 @keyframes pulse{50%{opacity:.55}}
-.opts{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px;
-  padding-top:12px;border-top:1px solid var(--border)}
+.opts{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:16px;
+  padding-top:14px;border-top:1px solid var(--border)}
 .opts .opt{display:flex;flex-direction:column}
-.opts label{font-size:11px;color:var(--text);display:block;margin-bottom:6px;font-weight:500}
-.opts input{width:100%;background:var(--card);color:var(--text);border:1px solid var(--border);
-  border-radius:6px;padding:7px 9px;font-family:inherit;font-size:13px;line-height:1.3}
-.opts input:focus{outline:none;border-color:var(--accent)}
-.opt-note{font-size:10px;color:var(--muted);margin-top:5px;line-height:1.4;min-height:14px}
-.hint{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6}
-#wave{width:100%;height:110px;display:block;border-radius:8px;background:#11151c;
-  border:1px solid var(--border);cursor:crosshair;margin-bottom:6px}
-.wave-bar{display:flex;justify-content:space-between;align-items:center;margin:-2px 0 8px;
+.opts label{font-size:11px;color:var(--text);display:block;margin-bottom:6px;font-weight:600}
+.opts input{width:100%;background:var(--input);color:var(--text);border:1px solid var(--border);
+  border-radius:8px;padding:8px 10px;font-family:inherit;font-size:13px;line-height:1.3}
+.opts input:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.opt-note{font-size:10px;color:var(--faint);margin-top:5px;line-height:1.4;min-height:14px}
+.hint{font-size:11px;color:var(--muted);margin-top:9px;line-height:1.65}
+#wave{width:100%;height:112px;display:block;border-radius:11px;background:var(--wave-bg);
+  border:1px solid var(--border);cursor:crosshair;margin-bottom:7px}
+.wave-bar{display:flex;justify-content:space-between;align-items:center;margin:0 0 9px;
   font-size:11px;color:var(--muted);gap:8px}
 .wave-bar-ops{display:flex;gap:5px;flex-shrink:0}
-.wave-bar button{background:var(--card);color:var(--text);border:1px solid var(--border);
-  border-radius:5px;padding:3px 9px;font-size:11px;cursor:pointer;font-family:inherit;line-height:1.3}
-.wave-bar button:hover{border-color:var(--accent);color:var(--accent)}
-.wave-tip{font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.5}
-.wave-tip b{color:var(--yellow);font-weight:500}
-.list-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
-.count{font-size:12px;color:var(--muted)}
-#list{max-height:calc(100vh - 250px);min-height:260px;overflow:auto;padding-right:4px}
+.wave-bar button{background:var(--card-2);color:var(--text);border:1px solid var(--border);
+  border-radius:7px;padding:4px 10px;font-size:11px;cursor:pointer;font-family:inherit;line-height:1.3}
+.wave-bar button:hover{border-color:var(--accent-line);color:var(--accent)}
+.wave-tip{font-size:11px;color:var(--muted);margin-bottom:12px;line-height:1.6;
+  background:var(--card);border-radius:9px;padding:8px 11px;border:1px solid var(--border)}
+.wave-tip b{color:var(--warn);font-weight:600}
+.list-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.count{font-size:11px;color:var(--muted);background:var(--card);border:1px solid var(--border);
+  border-radius:999px;padding:3px 10px;white-space:nowrap}
+#list{max-height:calc(100vh - 270px);min-height:260px;overflow:auto;padding-right:5px}
 .sentence{display:grid;grid-template-columns:32px 1fr auto;gap:10px;align-items:start;
-  background:var(--card);border:1px solid transparent;border-left:3px solid var(--border);
-  border-radius:8px;padding:10px 12px;margin-bottom:7px;cursor:pointer;transition:.12s}
-.sentence:hover{border-color:var(--border);border-left-color:var(--accent)}
-.sentence.playing{border-color:var(--accent);border-left-color:var(--accent);background:#1b2738}
-.sentence .num{font-size:11px;color:var(--muted);padding-top:3px;text-align:center}
-.sentence.playing .num{color:var(--accent);font-weight:600}
-.sentence .txt{font-size:14px;line-height:1.55}
-.sentence .txt.editing{background:var(--bg);border:1px solid var(--accent);
-  border-radius:6px;padding:6px;width:100%;color:var(--text);font-family:inherit;
-  font-size:14px;line-height:1.55;resize:vertical;min-height:60px}
-.sentence .txt.editing:focus{outline:none;border-color:var(--accent)}
-.edit-tip{font-size:11px;color:var(--yellow);margin-top:4px;grid-column:2/-1}
-.sentence .time{font-size:11px;color:var(--muted);white-space:nowrap;padding-top:3px}
-.sentence .ops{grid-column:2/-1;display:flex;gap:6px;margin-top:4px}
-.sentence .ops button{padding:3px 8px;font-size:11px}
-.controls{position:fixed;bottom:0;left:0;right:0;background:rgba(14,16,20,.96);
-  backdrop-filter:blur(10px);border-top:1px solid var(--border);padding:12px 20px;z-index:10}
-.controls-inner{max-width:1240px;margin:0 auto;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
-.seek{flex:1;min-width:180px;display:flex;align-items:center;gap:8px}
-input[type=range]{flex:1;accent-color:var(--accent)}
+  background:var(--card);border:1px solid var(--border);border-left:3px solid var(--border-strong);
+  border-radius:11px;padding:11px 13px;margin-bottom:8px;cursor:pointer;transition:.14s}
+.sentence:hover{border-color:var(--border-strong);border-left-color:var(--accent);
+  transform:translateX(2px)}
+.sentence.playing{border-color:var(--accent-line);border-left-color:var(--accent);
+  background:linear-gradient(90deg,var(--accent-soft),var(--card) 70%);
+  box-shadow:0 0 0 1px var(--accent-soft),var(--shadow-sm)}
+.sentence .num{font-size:11px;color:var(--muted);padding-top:3px;text-align:center;
+  font-variant-numeric:tabular-nums}
+.sentence.playing .num{color:var(--accent);font-weight:700}
+.sentence .txt{font-size:14px;line-height:1.6}
+.sentence .txt.editing{background:var(--input);border:1px solid var(--accent);
+  border-radius:8px;padding:7px;width:100%;color:var(--text);font-family:inherit;
+  font-size:14px;line-height:1.6;resize:vertical;min-height:62px}
+.sentence .txt.editing:focus{outline:none;box-shadow:0 0 0 3px var(--accent-soft)}
+.edit-tip{font-size:11px;color:var(--warn);margin-top:5px;grid-column:2/-1}
+.sentence .time{font-size:10.5px;color:var(--faint);white-space:nowrap;padding-top:4px;
+  font-variant-numeric:tabular-nums}
+.sentence .ops{grid-column:2/-1;display:flex;gap:6px;margin-top:5px;flex-wrap:wrap}
+.sentence .ops button{padding:4px 9px;font-size:11px}
+/* ---------- 悬浮控制条 ---------- */
+.controls{position:fixed;bottom:0;left:0;right:0;z-index:30;padding:0 18px 16px;pointer-events:none}
+.controls-inner{pointer-events:auto;max-width:1240px;margin:0 auto;display:flex;gap:14px;
+  align-items:center;flex-wrap:wrap;background:var(--panel-bg);border:1px solid var(--border);
+  border-radius:18px;padding:11px 17px;box-shadow:var(--shadow);backdrop-filter:blur(18px) saturate(1.3)}
+.seek{flex:1;min-width:180px;display:flex;align-items:center;gap:9px}
+input[type=range]{flex:1;accent-color:var(--accent);cursor:pointer}
 .clock{font-size:11px;color:var(--muted);white-space:nowrap;font-variant-numeric:tabular-nums}
 .ctl-group{display:flex;gap:6px;align-items:center}
 .ctl-group label{font-size:11px;color:var(--muted)}
-.ctl-group select,.ctl-group input[type=number]{background:var(--card);color:var(--text);
-  border:1px solid var(--border);border-radius:6px;padding:5px 6px;font-family:inherit;font-size:12px}
+.ctl-group select,.ctl-group input[type=number]{background:var(--input);color:var(--text);
+  border:1px solid var(--border);border-radius:8px;padding:6px 7px;font-family:inherit;font-size:12px}
 .ctl-group input[type=number]{width:58px}
 .toggle{display:flex;align-items:center;gap:5px;font-size:12px;color:var(--muted);cursor:pointer}
-.toggle input{accent-color:var(--green);width:15px;height:15px}
+.toggle input{accent-color:var(--success);width:16px;height:16px}
 #toast{position:fixed;top:18px;left:50%;transform:translateX(-50%) translateY(-20px);
-  background:#243044;border:1px solid var(--accent);color:var(--text);padding:9px 18px;
-  border-radius:8px;font-size:12px;opacity:0;pointer-events:none;transition:.25s;z-index:99;
-  box-shadow:0 8px 24px rgba(0,0,0,.4);max-width:80vw;text-align:center}
+  background:var(--panel-bg);border:1px solid var(--accent-line);color:var(--text);
+  padding:10px 20px;border-radius:999px;font-size:12px;opacity:0;pointer-events:none;
+  transition:.25s;z-index:99;box-shadow:var(--shadow);backdrop-filter:blur(16px);
+  max-width:82vw;text-align:center}
 #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-kbd{background:var(--card);border:1px solid var(--border);border-bottom-width:2px;
-  border-radius:4px;padding:1px 5px;font-size:11px;font-family:consolas,monospace;color:var(--text)}
-/* 本地方案库 */
-.proj-sep{border-bottom:1px solid var(--border);margin:0 0 14px;padding-bottom:14px}
-.proj-bar{display:flex;gap:6px;align-items:center}
-.proj-bar select{flex:1;min-width:0;background:var(--card);color:var(--text);
-  border:1px solid var(--border);border-radius:7px;padding:7px 8px;font-family:inherit;font-size:12px}
-.proj-meta{font-size:11px;color:var(--muted);margin-top:7px;line-height:1.5}
-/* ---------- 移动端布局基础 ---------- */
-.mobile-tabs{display:none;gap:6px;margin-bottom:14px}
-.mobile-tabs button{flex:1;min-height:44px;font-size:14px}
-.mobile-tabs button.active{background:var(--accent);border-color:var(--accent);
-  color:#08121f;font-weight:500}
+kbd{background:var(--card-2);border:1px solid var(--border);border-bottom-width:2px;
+  border-radius:5px;padding:1px 5px;font-size:11px;font-family:consolas,monospace;color:var(--text)}
+/* ---------- 本地方案库 ---------- */
+.proj-sep{border-bottom:1px solid var(--border);margin:0 0 16px;padding-bottom:16px}
+.proj-bar{display:flex;gap:7px;align-items:center}
+.proj-bar select{flex:1;min-width:0;background:var(--input);color:var(--text);
+  border:1px solid var(--border);border-radius:9px;padding:8px 10px;font-family:inherit;font-size:12px}
+.proj-meta{font-size:11px;color:var(--muted);margin-top:8px;line-height:1.6}
+/* ---------- 外观设置弹层 ---------- */
+.modal[hidden]{display:none}
+.modal{position:fixed;inset:0;z-index:60;background:rgba(6,9,14,.6);backdrop-filter:blur(7px);
+  display:flex;align-items:center;justify-content:center;padding:16px}
+html[data-theme="light"] .modal{background:rgba(226,233,244,.6)}
+.modal-card{width:min(450px,100%);max-height:calc(100vh - 32px);overflow:auto;
+  background:var(--panel-bg);border:1px solid var(--border);border-radius:20px;
+  box-shadow:var(--shadow);backdrop-filter:blur(22px) saturate(1.3)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;
+  padding:17px 20px;border-bottom:1px solid var(--border)}
+.modal-head h2{margin:0;font-size:16px;font-weight:700}
+.modal-body{padding:18px 20px;display:flex;flex-direction:column;gap:18px}
+.field>label{display:flex;justify-content:space-between;align-items:center;
+  font-size:12px;font-weight:600;color:var(--text);margin-bottom:9px}
+.field-note{font-size:10.5px;color:var(--faint);margin-top:7px;line-height:1.5}
+.seg{display:flex;gap:4px;background:var(--input);border:1px solid var(--border);
+  border-radius:11px;padding:4px}
+.seg button{flex:1;background:transparent;border:0;color:var(--muted);border-radius:8px;
+  padding:9px 6px;font-size:12px;box-shadow:none}
+.seg button:hover{background:var(--card-2);color:var(--text);transform:none}
+.seg button.active{background:var(--accent);color:var(--on-accent);font-weight:700;
+  box-shadow:var(--shadow-sm)}
+.bg-actions{display:flex;gap:8px;margin-bottom:10px}
+.bg-thumb{height:96px;border-radius:11px;border:1px dashed var(--border-strong);
+  background:var(--card);background-size:cover;background-position:center;
+  display:grid;place-items:center;color:var(--faint);font-size:11px;overflow:hidden}
+.check-row{display:flex;align-items:center;gap:9px;font-size:12px;color:var(--text);cursor:pointer}
+.check-row input{accent-color:var(--accent);width:16px;height:16px}
+.modal-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:14px 20px;border-top:1px solid var(--border)}
+.modal-foot span{font-size:10.5px;color:var(--faint)}
+/* ---------- 移动端布局 ---------- */
+.mobile-tabs{display:none;gap:4px;margin-bottom:14px;background:var(--panel-bg);
+  border:1px solid var(--border);border-radius:12px;padding:4px;
+  backdrop-filter:blur(12px);box-shadow:var(--shadow-sm)}
+.mobile-tabs button{flex:1;min-height:42px;font-size:14px;background:transparent;
+  border:0;box-shadow:none;border-radius:9px}
+.mobile-tabs button:hover{transform:none}
+.mobile-tabs button.active{background:var(--accent);border-color:transparent;
+  color:var(--on-accent);font-weight:700;box-shadow:var(--shadow-sm)}
 .ctl-main,.ctl-extra{display:flex;gap:14px;align-items:center}
 .more-btn{display:none}
+/* 滚动条 */
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border-strong);border-radius:99px}
 @media(max-width:900px){
-  .app{padding:10px 10px 200px}
-  header{margin-bottom:10px}
-  header .sub{display:none}
+  .app{padding:12px 11px 205px}
+  header{margin-bottom:12px}
   h1{font-size:18px}
+  .sub{display:none}
+  .brand-mark{width:36px;height:36px;border-radius:10px;font-size:12px}
+  .icon-btn{width:40px;height:40px}
   .hidden-mobile{display:none!important}
   .mobile-tabs{display:flex}
   main{display:block}
-  .panel{padding:13px;margin-bottom:12px}
+  .panel{padding:15px;margin-bottom:13px}
   textarea{height:120px}
-  #wave{height:150px;touch-action:none}
+  #wave{height:148px;touch-action:none}
   #list{max-height:none;min-height:0}
-  .sentence{padding:12px;gap:8px}
+  .sentence{padding:12px 13px;gap:9px}
   .sentence .txt{font-size:15px}
-  .sentence .ops button{min-height:36px;padding:6px 10px;font-size:12px}
-  .controls{padding:8px 12px calc(8px + env(safe-area-inset-bottom))}
-  .controls-inner{display:block}
+  .sentence .ops button{min-height:38px;padding:7px 11px;font-size:12px}
+  .controls{padding:0 8px calc(8px + env(safe-area-inset-bottom))}
+  .controls-inner{display:block;padding:11px 13px;border-radius:17px}
   .ctl-main{justify-content:space-between}
   .ctl-main .ctl-group{gap:8px}
-  .ctl-main button{min-height:44px;min-width:44px;font-size:16px;padding:8px 12px}
-  .more-btn{display:block;min-height:44px;font-size:13px;padding:8px 12px}
-  .seek{margin:8px 0 4px;min-width:0}
-  .ctl-extra{display:none;flex-wrap:wrap;gap:10px 14px;padding-top:10px;
-    border-top:1px solid var(--border);margin-top:4px}
+  .ctl-main button{min-height:46px;min-width:46px;font-size:16px;padding:8px 12px}
+  .more-btn{display:block;min-height:46px;font-size:13px;padding:8px 12px}
+  .seek{margin:9px 0 4px;min-width:0}
+  .ctl-extra{display:none;flex-wrap:wrap;gap:11px 14px;padding-top:11px;
+    border-top:1px solid var(--border);margin-top:5px}
   .ctl-extra.open{display:flex}
   .ctl-extra .hint{display:none}
   .ctl-extra button{min-height:40px}
   .ctl-extra select,.ctl-extra input[type=number]{min-height:40px;font-size:14px}
-  .wave-bar button{min-height:36px;padding:6px 12px}
-  .opts input,.proj-bar select{min-height:42px;font-size:14px}
+  .wave-bar button{min-height:38px;padding:7px 12px}
+  .opts input,.proj-bar select{min-height:44px;font-size:14px}
+  .modal-card{border-radius:18px}
 }
 </style>
 </head>
 <body>
+<div id="bgLayer" aria-hidden="true"></div>
 <div class="app">
   <header>
-    <h1>逐句跟读</h1>
-    <span class="sub">本地音频 + 文稿 &rarr; 按标点切句 &rarr; 点句播放 &rarr; 无限循环跟读 &nbsp;|&nbsp; 全程离线，文件不上传</span>
+    <div class="brand">
+      <span class="brand-mark">SR</span>
+      <div>
+        <h1>逐句跟读</h1>
+        <span class="sub">本地音频 + 文稿 &rarr; 按标点切句 &rarr; 点句播放 &rarr; 无限循环跟读 &nbsp;|&nbsp; 全程离线，文件不上传</span>
+      </div>
+    </div>
+    <div class="head-actions">
+      <button class="icon-btn" id="themeQuick" title="切换深浅色" aria-label="切换深浅色">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <button class="icon-btn" id="openAppearance" title="外观设置" aria-label="外观设置">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>
+      </button>
+    </div>
   </header>
 
   <div class="mobile-tabs" id="mobileTabs">
@@ -205,9 +345,8 @@ kbd{background:var(--card);border:1px solid var(--border);border-bottom-width:2p
         </div>
       </div>
       <div class="hint">
-        自动对齐原理：按 20ms 帧计算 RMS，用第 10 / 90 百分位确定阈值（底噪 + 比例 &times; 动态范围），
-        检测句间停顿并取最长的前 N-1 个作为切点。停顿不足时按最大间隙均分补位。
-        对朗读类音频效果较好；背景音乐大时需手动微调。
+        自动对齐原理：按 20ms 帧计算 RMS 检测句间停顿，再用序列对齐把句子边界按顺序匹配到停顿中心；
+        停顿不足时按文本长度比例补位。对朗读类音频效果较好；背景音乐大时需手动微调波形红竖线。
       </div>
     </section>
 
@@ -283,6 +422,49 @@ kbd{background:var(--card);border:1px solid var(--border);border-bottom-width:2p
 <div id="toast"></div>
 <audio id="audio" preload="auto"></audio>
 <audio id="recAudio"></audio>
+
+<!-- 外观设置 -->
+<div class="modal" id="appearanceModal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-label="外观设置">
+    <div class="modal-head">
+      <h2>外观设置</h2>
+      <button class="icon-btn" id="closeAppearance" title="关闭" aria-label="关闭">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <div class="modal-body">
+      <div class="field">
+        <label>主题模式 <span style="color:var(--faint);font-weight:400">自动保存到本文件夹</span></label>
+        <div class="seg" id="themeMode">
+          <button data-mode="dark">深色</button>
+          <button data-mode="light">浅色</button>
+          <button data-mode="system">跟随系统</button>
+        </div>
+        <div class="field-note">「跟随系统」会依据 Android / Windows 的系统深浅色设置自动切换。</div>
+      </div>
+      <div class="field">
+        <label>背景图片</label>
+        <div class="bg-actions">
+          <button class="primary" id="bgPickBtn">选择图片</button>
+          <button id="bgClearBtn">清除背景</button>
+        </div>
+        <input type="file" id="bgFile" accept="image/*" hidden>
+        <div class="bg-thumb" id="bgThumb"><span>未设置背景图片</span></div>
+        <div class="field-note">图片会自动压缩后存到本文件夹，不会上传到网络。</div>
+      </div>
+      <div class="field" id="bgOpacityField">
+        <label for="bgOpacity">背景不透明度 <span id="bgOpacityVal">18%</span></label>
+        <input type="range" id="bgOpacity" min="2" max="100" step="1" value="18">
+        <div class="field-note">数值越小背景越淡；面板会保持磨砂质感，确保文字始终清晰。</div>
+      </div>
+      <label class="check-row"><input type="checkbox" id="bgAutoColor"> 根据背景图自动提取强调色</label>
+    </div>
+    <div class="modal-foot">
+      <span id="appearanceStatus">设置保存在「设置/ui-settings.json」</span>
+      <button class="primary" id="appearanceDone">完成</button>
+    </div>
+  </div>
+</div>
 
 <script>
 "use strict";
@@ -711,6 +893,23 @@ el('alignBtn').addEventListener('click', async ()=>{
 });
 
 /* ---------- 波形可视化 + 拖拽切点 ---------- */
+let waveColors = {};
+function refreshWaveColors(){
+  const cs = getComputedStyle(document.documentElement);
+  const v = (name, fallback)=> (cs.getPropertyValue(name)||'').trim() || fallback;
+  waveColors = {
+    bg: v('--wave-bg','#0e131b'),
+    grid: v('--wave-grid','rgba(255,255,255,.08)'),
+    text: v('--wave-text','rgba(255,255,255,.5)'),
+    peak: v('--wave-peak','#5b9cf8'),
+    cut: v('--cut','#f0757e'),
+    warn: v('--warn','#e9bc75'),
+    play: v('--playhead','#3dcfa3'),
+    odd: v('--band-odd','rgba(255,255,255,.022)'),
+    even: v('--band-even','rgba(255,255,255,.05)'),
+    active: v('--band-active','rgba(91,156,248,.16)')
+  };
+}
 function prepareWave(){
   const c = el('wave');
   const W = Math.max(320, Math.floor(c.clientWidth || 700));
@@ -741,7 +940,7 @@ function waveTickLabel(t, vw){
 function drawWave(){
   const c = el('wave'), ctx = c.getContext('2d');
   const W = c.width, H = c.height;
-  ctx.fillStyle = '#11151c';
+  ctx.fillStyle = waveColors.bg || '#0e131b';
   ctx.fillRect(0,0,W,H);
   if(!wavePeaks.length || !waveBuf) return;
   const max = Math.max.apply(null, wavePeaks.concat([0.001]));
@@ -752,8 +951,8 @@ function drawWave(){
     if(s.end<=s.start) return;
     const x1=Math.max(0,tx(s.start)), x2=Math.min(W,tx(s.end));
     if(x2<=x1) return;
-    ctx.fillStyle = i===currentIndex ? 'rgba(91,156,248,.14)'
-                  : (i%2 ? 'rgba(255,255,255,.025)' : 'rgba(255,255,255,.05)');
+    ctx.fillStyle = i===currentIndex ? waveColors.active
+                  : (i%2 ? waveColors.odd : waveColors.even);
     ctx.fillRect(x1,0,x2-x1,H);
   });
   // 时间刻度：缩放后能看出当前看到的是哪一段
@@ -763,20 +962,20 @@ function drawWave(){
   ctx.font='9px sans-serif'; ctx.textBaseline='top';
   for(let t=Math.ceil(viewStart/gs)*gs; t<=viewEnd+1e-9; t+=gs){
     const x=tx(t);
-    ctx.strokeStyle='rgba(255,255,255,.09)'; ctx.lineWidth=1;
+    ctx.strokeStyle=waveColors.grid; ctx.lineWidth=1;
     ctx.beginPath(); ctx.moveTo(x,14); ctx.lineTo(x,H); ctx.stroke();
-    ctx.fillStyle='rgba(255,255,255,.45)';
+    ctx.fillStyle=waveColors.text;
     ctx.fillText(waveTickLabel(t,vw), Math.min(W-34,Math.max(0,x+2)), 2);
   }
   ctx.textBaseline='alphabetic';
   // 波形峰值
-  ctx.fillStyle = '#4a83c4';
+  ctx.fillStyle = waveColors.peak || '#5b9cf8';
   const amp = H/2-14;
   for(let x=0;x<W;x++){
     const h = Math.max(1, wavePeaks[x]/max*amp);
     ctx.fillRect(x, H/2-h, 1, h*2);
   }
-  ctx.strokeStyle='rgba(255,255,255,.12)';
+  ctx.strokeStyle=waveColors.grid;
   ctx.lineWidth=1;
   ctx.beginPath(); ctx.moveTo(0,H/2); ctx.lineTo(W,H/2); ctx.stroke();
   // 句子边界（红竖线，可拖）
@@ -784,17 +983,17 @@ function drawWave(){
     if(i===0 || s.start<=0) return;
     const x=tx(s.start);
     if(x<0 || x>W) return;
-    ctx.strokeStyle = dragCut===i ? '#e5b567' : '#e06c75';
+    ctx.strokeStyle = dragCut===i ? waveColors.warn : waveColors.cut;
     ctx.lineWidth = dragCut===i ? 3 : 2;
     ctx.beginPath(); ctx.moveTo(x,14); ctx.lineTo(x,H); ctx.stroke();
-    ctx.fillStyle='#e06c75'; ctx.font='10px sans-serif';
+    ctx.fillStyle=waveColors.cut; ctx.font='10px sans-serif';
     ctx.fillText(String(i+1), x+3, 24);
   });
   // 播放头
   if(isFinite(audio.currentTime)){
     const x=tx(audio.currentTime);
     if(x>=0 && x<=W){
-      ctx.strokeStyle='#35c99f'; ctx.lineWidth=1.5;
+      ctx.strokeStyle=waveColors.play; ctx.lineWidth=1.5;
       ctx.beginPath(); ctx.moveTo(x,14); ctx.lineTo(x,H); ctx.stroke();
     }
   }
@@ -1404,6 +1603,208 @@ document.addEventListener('keydown', e=>{
   else if(e.key==='l' || e.key==='L'){ e.preventDefault(); el('loop').checked = !el('loop').checked; toast('单句循环：' + (el('loop').checked?'开':'关')); }
 });
 renderSentences();
+
+/* ---------- 外观设置：主题 / 背景图 / 落盘 ---------- */
+const SETTINGS_PATH = '设置/ui-settings.json';
+const DEFAULT_APPEARANCE = { mode:'dark', bgOpacity:18, bgImage:null, bgAutoColor:false, accent:null };
+let appearance = Object.assign({}, DEFAULT_APPEARANCE);
+
+const SettingsStore = {
+  async load(){
+    if(!isNative()){
+      try{ return Object.assign({}, DEFAULT_APPEARANCE, await api('/api/settings')); }
+      catch(e){ return Object.assign({}, DEFAULT_APPEARANCE); }
+    }
+    const FS = fsPlugin();
+    if(!FS) return Object.assign({}, DEFAULT_APPEARANCE);
+    try{
+      const r = await FS.readFile({path:SETTINGS_PATH, directory:'DATA', encoding:'utf8'});
+      return Object.assign({}, DEFAULT_APPEARANCE, JSON.parse(r.data));
+    }catch(e){ return Object.assign({}, DEFAULT_APPEARANCE); }
+  },
+  async save(s){
+    if(!isNative()){
+      return api('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(s)});
+    }
+    const FS = fsPlugin();
+    if(!FS) return;
+    try{ await FS.mkdir({path:'设置', directory:'DATA', recursive:true}); }catch(e){}
+    await FS.writeFile({path:SETTINGS_PATH, directory:'DATA', data:JSON.stringify(s), encoding:'utf8'});
+  }
+};
+
+function resolveTheme(mode){
+  if(mode === 'system'){
+    return (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  }
+  return mode === 'light' ? 'light' : 'dark';
+}
+function applyAppearance(){
+  const theme = resolveTheme(appearance.mode);
+  document.documentElement.dataset.theme = theme;
+  const rootStyle = document.documentElement.style;
+  const layer = el('bgLayer');
+  const thumb = el('bgThumb');
+  const hasBg = !!appearance.bgImage;
+  if(hasBg){
+    const url = 'url("' + appearance.bgImage + '")';
+    layer.style.backgroundImage = url;
+    thumb.style.backgroundImage = url;
+    thumb.querySelector('span').style.display = 'none';
+    document.body.classList.add('has-bg');
+    rootStyle.setProperty('--bg-opacity', (appearance.bgOpacity/100).toFixed(2));
+  }else{
+    layer.style.backgroundImage = 'none';
+    thumb.style.backgroundImage = 'none';
+    thumb.querySelector('span').style.display = '';
+    document.body.classList.remove('has-bg');
+    rootStyle.setProperty('--bg-opacity', '0');
+  }
+  el('bgOpacity').value = appearance.bgOpacity;
+  el('bgOpacityVal').textContent = appearance.bgOpacity + '%';
+  el('bgOpacityField').style.opacity = hasBg ? '1' : '.45';
+  el('bgAutoColor').checked = !!appearance.bgAutoColor;
+  document.querySelectorAll('#themeMode button').forEach(b=>{
+    b.classList.toggle('active', b.dataset.mode === appearance.mode);
+  });
+  // 自动取色：把采样到的 RGB 三元组写入强调色变量，并按亮度计算前景色
+  if(hasBg && appearance.bgAutoColor && Array.isArray(appearance.accent)){
+    const [r,g,b] = appearance.accent;
+    rootStyle.setProperty('--accent-rgb', r + ',' + g + ',' + b);
+    const lum = (0.2126*r + 0.7152*g + 0.0722*b)/255;
+    rootStyle.setProperty('--on-accent', lum > 0.62 ? '#101522' : '#ffffff');
+  }else{
+    rootStyle.removeProperty('--accent-rgb');
+    rootStyle.removeProperty('--on-accent');
+  }
+  el('themeQuick').title = theme === 'dark' ? '切换到浅色模式' : '切换到深色模式';
+  refreshWaveColors();
+  drawWave();
+}
+let appearanceSaveTimer = null;
+function scheduleAppearanceSave(){
+  clearTimeout(appearanceSaveTimer);
+  el('appearanceStatus').textContent = '正在保存…';
+  appearanceSaveTimer = setTimeout(async ()=>{
+    try{
+      await SettingsStore.save(appearance);
+      el('appearanceStatus').textContent = '✓ 已保存 ' + new Date().toLocaleTimeString('zh-CN',{hour12:false});
+    }catch(err){
+      el('appearanceStatus').textContent = '保存失败：' + (err && err.message ? err.message : String(err));
+    }
+  }, 300);
+}
+/* 从图片中提取一个在深浅主题下都清晰的强调色 */
+function extractAccent(dataUrl){
+  return new Promise(resolve=>{
+    const img = new Image();
+    img.onload = ()=>{
+      try{
+        const c = document.createElement('canvas');
+        c.width = 48; c.height = 48;
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, 48, 48);
+        const d = ctx.getImageData(0,0,48,48).data;
+        let best = null, bestScore = -1;
+        for(let i=0;i<d.length;i+=4){
+          const r=d[i], g=d[i+1], b=d[i+2], a=d[i+3];
+          if(a < 200) continue;
+          const mx = Math.max(r,g,b), mn = Math.min(r,g,b);
+          const sat = mx - mn;
+          const lum = (0.2126*r + 0.7152*g + 0.0722*b)/255;
+          if(lum < 0.12 || lum > 0.92 || sat < 30) continue;
+          const score = sat * (1 - Math.abs(lum - 0.5));
+          if(score > bestScore){ bestScore = score; best = [r,g,b]; }
+        }
+        if(!best){ resolve(null); return; }
+        // 保留色相，把明度/饱和度归一到 90~210 区间
+        const mx = Math.max.apply(null,best), mn = Math.min.apply(null,best);
+        const span = (mx - mn) || 1;
+        resolve(best.map(v => Math.round(90 + (v-mn)/span*120)));
+      }catch(e){ resolve(null); }
+    };
+    img.onerror = ()=>resolve(null);
+    img.src = dataUrl;
+  });
+}
+/* 压缩为背景图：最长边 1600px，JPEG 0.82，避免设置文件过大 */
+function fileToBackground(f){
+  return new Promise((resolve,reject)=>{
+    const url = URL.createObjectURL(f);
+    const img = new Image();
+    img.onload = ()=>{
+      try{
+        const scale = Math.min(1, 1600/Math.max(img.width||1, img.height||1));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round((img.width||1)*scale));
+        c.height = Math.max(1, Math.round((img.height||1)*scale));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        const dataUrl = c.toDataURL('image/jpeg', 0.82);
+        URL.revokeObjectURL(url);
+        resolve(dataUrl);
+      }catch(e){ URL.revokeObjectURL(url); reject(e); }
+    };
+    img.onerror = ()=>{ URL.revokeObjectURL(url); reject(new Error('图片解码失败')); };
+    img.src = url;
+  });
+}
+function openAppearance(){ el('appearanceModal').hidden = false; }
+function closeAppearance(){ el('appearanceModal').hidden = true; }
+el('openAppearance').addEventListener('click', openAppearance);
+el('closeAppearance').addEventListener('click', closeAppearance);
+el('appearanceDone').addEventListener('click', closeAppearance);
+el('appearanceModal').addEventListener('click', e=>{ if(e.target === el('appearanceModal')) closeAppearance(); });
+document.addEventListener('keydown', e=>{
+  if(e.key === 'Escape' && !el('appearanceModal').hidden) closeAppearance();
+});
+el('themeQuick').addEventListener('click', ()=>{
+  // 快捷按钮在「当前实际主题」的基础上取反，并固化为显式选择
+  appearance.mode = resolveTheme(appearance.mode) === 'dark' ? 'light' : 'dark';
+  applyAppearance(); scheduleAppearanceSave();
+  toast('已切换到' + (appearance.mode === 'dark' ? '深色' : '浅色') + '模式');
+});
+document.querySelectorAll('#themeMode button').forEach(b=>{
+  b.addEventListener('click', ()=>{
+    appearance.mode = b.dataset.mode;
+    applyAppearance(); scheduleAppearanceSave();
+  });
+});
+el('bgPickBtn').addEventListener('click', ()=>el('bgFile').click());
+el('bgFile').addEventListener('change', async e=>{
+  const f = e.target.files && e.target.files[0];
+  e.target.value = '';
+  if(!f) return;
+  toast('正在处理背景图片…');
+  try{
+    const dataUrl = await fileToBackground(f);
+    appearance.bgImage = dataUrl;
+    appearance.accent = await extractAccent(dataUrl);
+    applyAppearance(); scheduleAppearanceSave();
+    toast('背景已应用，设置已保存');
+  }catch(err){ toast('背景设置失败：' + (err && err.message ? err.message : String(err))); }
+});
+el('bgClearBtn').addEventListener('click', ()=>{
+  appearance.bgImage = null; appearance.accent = null;
+  applyAppearance(); scheduleAppearanceSave();
+  toast('已清除背景图片');
+});
+el('bgOpacity').addEventListener('input', e=>{
+  appearance.bgOpacity = parseInt(e.target.value,10) || 18;
+  el('bgOpacityVal').textContent = appearance.bgOpacity + '%';
+  document.documentElement.style.setProperty('--bg-opacity', (appearance.bgOpacity/100).toFixed(2));
+});
+el('bgOpacity').addEventListener('change', scheduleAppearanceSave);
+el('bgAutoColor').addEventListener('change', e=>{
+  appearance.bgAutoColor = e.target.checked;
+  applyAppearance(); scheduleAppearanceSave();
+});
+const darkMQ = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+if(darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', ()=>{ if(appearance.mode==='system') applyAppearance(); });
+else if(darkMQ && darkMQ.addListener) darkMQ.addListener(()=>{ if(appearance.mode==='system') applyAppearance(); });
+(async function initAppearance(){
+  try{ appearance = await SettingsStore.load(); }catch(e){}
+  applyAppearance();
+})();
 
 /* ---------- 移动端：Tab 切换与更多面板 ---------- */
 function switchTab(name){

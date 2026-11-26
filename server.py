@@ -7,16 +7,24 @@
 - /api/audio?id=  取音频（支持 Range，便于拖动播放）
 - /api/save  保存方案（JSON：id/name/audioName/audioType/audioBase64/text/sentences/settings）
 - /api/delete?id=  删除方案
+- /api/settings   读写外观设置（主题/背景图/透明度）
 方案真实存放在本文件同级的「方案库」文件夹，每个方案一个子目录。
 """
-import os, sys, json, re, base64, shutil, mimetypes
+import os, sys, json, re, base64, shutil, mimetypes, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 PACK_ROOT = os.path.join(BASE, '方案库')
+SETTING_DIR = os.path.join(BASE, '设置')
+SETTINGS_FILE = os.path.join(SETTING_DIR, 'ui-settings.json')
 os.makedirs(PACK_ROOT, exist_ok=True)
+os.makedirs(SETTING_DIR, exist_ok=True)
 META = 'pack.json'
+DEFAULT_SETTINGS = {
+    'mode': 'dark', 'bgOpacity': 18, 'bgImage': None,
+    'bgAutoColor': False, 'accent': None,
+}
 
 def safe_id(s):
     s = re.sub(r'[^A-Za-z0-9_-]', '_', str(s or ''))[:80]
@@ -34,6 +42,12 @@ def write_json(path, obj):
 def read_json(path):
     with open(path, 'r', encoding='utf-8') as f:
         return json.load(f)
+
+def load_settings():
+    try:
+        return dict(DEFAULT_SETTINGS, **read_json(SETTINGS_FILE))
+    except Exception:
+        return dict(DEFAULT_SETTINGS)
 
 def list_packs():
     out = []
@@ -105,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urlparse(self.path)
         path, q = u.path, parse_qs(u.query)
+        if path == '/api/settings':
+            return self._json(load_settings())
         if path == '/api/packs':
             return self._json({'packs': list_packs()})
         if path == '/api/pack':
@@ -163,6 +179,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         u = urlparse(self.path)
+        if u.path == '/api/settings':
+            try:
+                obj = json.loads(self._body().decode('utf-8'))
+                if not isinstance(obj, dict):
+                    raise ValueError('设置必须是 JSON 对象')
+                clean = {k: obj.get(k, v) for k, v in DEFAULT_SETTINGS.items()}
+                clean['mode'] = clean['mode'] if clean['mode'] in ('dark','light','system') else 'dark'
+                clean['bgOpacity'] = max(2, min(100, int(clean['bgOpacity'] or 18)))
+                clean['bgAutoColor'] = bool(clean['bgAutoColor'])
+                write_json(SETTINGS_FILE, clean)
+            except Exception as e:
+                return self._json({'error': '保存设置失败: %s' % e}, 400)
+            return self._json({'ok': True})
         if u.path != '/api/save':
             return self._json({'error': 'Not Found'}, 404)
         try:
