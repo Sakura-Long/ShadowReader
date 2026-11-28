@@ -1282,6 +1282,7 @@ function setCurrent(i){
 function playSentence(i){
   if(i<0 || i>=sentences.length) return;
   if(!audioFile){ toast('请先选择音频文件'); return; }
+  loopPending = false;   // 主动切句时清除上一次的循环等待，避免新句错过循环判定
   setCurrent(i);
   audio.currentTime = sentences[i].start;
   audio.playbackRate = parseFloat(el('rate').value);
@@ -1307,27 +1308,35 @@ audio.addEventListener('timeupdate', ()=>{
   el('clock').textContent = fmtClock(t) + ' / ' + fmtClock(audio.duration);
   drawWave();
   if(!sentences.length) return;
+
+  // 单句循环：判定必须优先于 currentIndex 自动推进，且等待间隔内冻结推进。
+  // 旧实现先 setCurrent(idx) 把 currentIndex 推进到下一句，再拿它判断句尾，
+  // 一旦 timeupdate 落在跨句之后，判定对象就变成了下一句 —— 循环永远不触发；
+  // 另外原窗口仅 60ms，比 timeupdate 触发间隔（约 250ms）还窄，极易整个跳过。
+  if(loopPending) return;  // 等待 gap 期间不让自动推进把循环目标带走
+  if(el('loop').checked && currentIndex>=0 && sentences[currentIndex] &&
+     sentences[currentIndex].end > sentences[currentIndex].start &&
+     t >= sentences[currentIndex].end - 0.06){
+    loopPending = true;
+    const i = currentIndex;
+    audio.pause();
+    setTimeout(()=>{
+      loopPending = false;
+      if(el('loop').checked && currentIndex===i && sentences[i]){
+        audio.currentTime = sentences[i].start;
+        audio.playbackRate = parseFloat(el('rate').value);
+        audio.play().catch(()=>{});
+        el('playBtn').textContent = '❚❚';
+      }
+    }, parseFloat(el('gap').value)*1000);
+    return;  // 关键：触发回跳后不再推进到下一句
+  }
+
   let idx = -1;
   for(let i=0;i<sentences.length;i++){
     if(t >= sentences[i].start - 0.02 && t < sentences[i].end){ idx=i; break; }
   }
   if(idx>=0) setCurrent(idx);
-  if(el('loop').checked && currentIndex>=0 && sentences[currentIndex] &&
-     sentences[currentIndex].end > sentences[currentIndex].start &&
-     t >= sentences[currentIndex].end - 0.06){
-    if(!loopPending){
-      loopPending = true;
-      const i = currentIndex;
-      audio.pause();
-      setTimeout(()=>{
-        loopPending = false;
-        if(el('loop').checked && currentIndex===i && sentences[i]){
-          audio.currentTime = sentences[i].start;
-          audio.play().catch(()=>{});
-        }
-      }, parseFloat(el('gap').value)*1000);
-    }
-  }
 });
 audio.addEventListener('loadedmetadata', ()=>{
   el('seek').max = audio.duration || 100;
