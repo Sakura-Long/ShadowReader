@@ -122,6 +122,7 @@ JAVA_HOME=/d/Tools/JDK/jdk-21.0.13.1 gradlew assembleDebug --no-daemon
 | v1.2 | 2026-11-26 | `39b203c` + `2b86712` | 修复全面屏顶部按钮被状态栏遮挡（Android 15 edge-to-edge） |
 | v1.2 | 2026-11-26 | `6b217eb` 起 | 版本号一致性修正（versionCode 3 / versionName 1.2）+ 本 README；后续为文档微调 |
 | v1.3 | 2026-11-28 | `433b350` | 单句循环开关移到主控制条常驻显示，修复手机端难找问题 |
+| v1.4 | 2026-11-28 | `b1c816e` | 修复单句循环失效：句尾判定先被推进到下一句导致不回跳，音频继续往后读 |
 
 > 表中 hash 为对应版本的起始提交；README 自身的后续微调提交不单列。
 > 查看完整历史：`git log --oneline --decorate`。
