@@ -314,6 +314,12 @@ html[data-theme="light"] .modal{background:rgba(226,233,244,.6)}
           <button id="projUpdateBtn">更新当前方案</button>
           <button id="projDelBtn">删除方案</button>
         </div>
+        <div class="row">
+          <button id="packExportBtn">⇩ 导出方案包</button>
+          <button id="packImportBtn">⇧ 导入方案包</button>
+        </div>
+        <input type="file" id="packFile" accept=".shadowpack.json,.json,application/json" hidden>
+        <div class="hint" style="margin-top:2px">方案包是一个 .shadowpack.json 文件，含音频、文稿、时间轴和设置。在电脑导出后传到手机，用「导入方案包」即可整套还原（两端通用）。</div>
         <div class="row" id="migrateRow" style="display:none">
           <button id="projMigrateBtn" style="border-color:var(--yellow);color:var(--yellow)">⬆ 迁移旧数据到方案库</button>
         </div>
@@ -1605,6 +1611,99 @@ el('projUpdateBtn').addEventListener('click', ()=>savePack(false));
 el('projLoadBtn').addEventListener('click', loadPack);
 el('projDelBtn').addEventListener('click', deletePack);
 el('projMigrateBtn').addEventListener('click', migrateLegacy);
+
+/* ---------- 方案包：整套导出 / 导入（跨电脑与手机） ---------- */
+const PACK_FORMAT = 'shadow-reader-pack';
+function safeFileName(name){
+  return String(name||'方案').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);
+}
+async function exportPackBundle(){
+  const id = el('projSel').value;
+  if(!id){ toast('请先选择一个方案'); return; }
+  const btn = el('packExportBtn');
+  btn.disabled = true;
+  try{
+    toast('正在打包，请稍候…');
+    const loaded = await Store.load(id);
+    const p = loaded.pack, audioAB = loaded.audio;
+    const bundle = {
+      format: PACK_FORMAT, version: 1, app:'shadow-reader',
+      exportedAt: new Date().toISOString(),
+      pack: {
+        name:p.name||'未命名', text:p.text||'', sentences:p.sentences||[],
+        settings:p.settings||{}, audioName:p.audioName||'audio',
+        audioType:p.audioType||'audio/*',
+        createdAt:p.createdAt||Date.now(), updatedAt:p.updatedAt||Date.now()
+      },
+      audioBase64: audioAB ? b64encode(audioAB) : ''
+    };
+    const json = JSON.stringify(bundle);
+    const fileName = safeFileName(p.name) + '.shadowpack.json';
+    // App 端：写入公共「文档」目录，便于从文件管理器/微信取出
+    if(isNative()){
+      const FS = fsPlugin();
+      if(FS){
+        try{
+          await FS.writeFile({path:fileName, directory:'DOCUMENTS', data:json, encoding:'utf8'});
+          toast('已导出到手机「文档/Documents」目录：' + fileName);
+        }catch(e){ toast('导出到文档目录失败：' + (e && e.message ? e.message : String(e))); }
+      }else{
+        toast('文件系统插件不可用');
+      }
+    }else{
+      const blob = new Blob([json], {type:'application/json'});
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(()=>URL.revokeObjectURL(a.href), 1000);
+      toast('方案包已导出：' + fileName);
+    }
+  }catch(err){
+    toast('导出失败：' + (err && err.message ? err.message : String(err)));
+  }finally{ btn.disabled = false; }
+}
+async function importPackBundle(file){
+  if(!file) return;
+  const btn = el('packImportBtn');
+  btn.disabled = true;
+  try{
+    toast('正在导入，请稍候…');
+    const data = JSON.parse(await file.text());
+    if(data.format !== PACK_FORMAT || !data.pack){
+      throw new Error('不是有效的方案包（.shadowpack.json）');
+    }
+    const p = data.pack;
+    if(!Array.isArray(p.sentences) || !p.sentences.length){
+      throw new Error('方案包中没有句子数据');
+    }
+    let audioBlob = null;
+    if(data.audioBase64){
+      audioBlob = new Blob([b64decode(data.audioBase64)], {type:p.audioType||'audio/*'});
+    }
+    const now = Date.now();
+    const npack = {
+      id:newPackId(),
+      name:safeFileName(p.name||'导入的方案') + '（导入）',
+      createdAt:+p.createdAt||now, updatedAt:now,
+      audioBlob:audioBlob, audioName:p.audioName||'audio', audioType:p.audioType||'audio/*',
+      text:p.text||'', sentences:p.sentences, settings:p.settings||{}
+    };
+    await Store.save(npack);
+    await refreshPacks(npack.id, true);
+    el('projSel').value = String(npack.id);
+    toast('已导入方案包：' + npack.name + (audioBlob?'':'（音频缺失，需重新选音频）'));
+  }catch(err){
+    toast('导入失败：' + (err && err.message ? err.message : String(err)));
+  }finally{ btn.disabled = false; }
+}
+el('packExportBtn').addEventListener('click', exportPackBundle);
+el('packImportBtn').addEventListener('click', ()=>el('packFile').click());
+el('packFile').addEventListener('change', e=>{
+  const f = e.target.files[0];
+  if(f) importPackBundle(f);
+  e.target.value = '';
+});
 refreshPacks();
 
 /* ---------- 时间轴 JSON ---------- */
