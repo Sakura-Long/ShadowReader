@@ -22,6 +22,8 @@ APP安装包/
 
 # Android 工程（本机路径与构建产物不入库）
 android/local.properties
+# 正式签名凭证（本机私有，绝不入库）
+android/signing.properties
 android/.gradle/
 android/app/build/
 android/build/
