@@ -494,6 +494,8 @@ let currentIndex = -1;
 let loopPending = false;
 let followEnabled = true;      // 播放跟随：当前句自动滚入可视区
 let rec = null, recChunks = [], recUrl = null, recStream = null;
+let bgHandoff = false;                 // 是否已把播放交给 Android 原生前台服务
+let bgWasPlaying = false;              // 切后台前一刻网页是否在播放（防止异步 prepare 覆盖成暂停）
 let waveBuf = null, wavePeaks = [], dragCut = -1;
 // 波形视图窗口（秒）：默认显示整段，滚轮缩放后只显示 viewStart~viewEnd
 let viewStart = 0, viewEnd = 0;
@@ -505,6 +507,9 @@ function setLoop(on){
   el('loop').checked = !!on;
   el('loopBtn').classList.toggle('active', !!on);
   el('loopBtn').setAttribute('aria-pressed', !!on ? 'true' : 'false');
+  if(isNative() && window.ShadowPlayback){
+    window.ShadowPlayback.setLoop({loop:!!on}).catch(()=>{});
+  }
 }
 function toggleLoop(){ setLoop(!el('loop').checked); }
 
@@ -1316,6 +1321,7 @@ function setCurrent(i){
   nodes.forEach((n,k)=>n.classList.toggle('playing', k===i));
   if(i>=0) scrollCurrentIntoView(i);   // 开启跟随时居中当前句
   el('replayBtn').disabled = i<0;
+  if(typeof prepareBackground === 'function' && !bgHandoff) prepareBackground();
 }
 
 /* ---------- 播放 ---------- */
@@ -1383,6 +1389,104 @@ audio.addEventListener('loadedmetadata', ()=>{
   el('seek').value = 0;
 });
 audio.addEventListener('ended', ()=>{ el('playBtn').textContent = '▶'; });
+
+/* ---------- Android 后台播放（原生前台服务托管） ----------
+   网页播放期间持续把「音频文件 URI + 句子边界 + 循环/倍速/进度」写入原生静态状态。
+   Activity.onPause 时由原生直接启动前台服务接手播放（不依赖会被冻结的 WebView JS）；
+   回到前台再 restore() 取回最终状态，继续用网页 <audio> 播放。
+   桌面版 PB() 返回 null，整段逻辑完全不生效。
+--------------------------------------------------------------------------- */
+function PB(){
+  return (isNative() && window.ShadowPlayback) ? window.ShadowPlayback : null;
+}
+let bgAudioUri = '', bgAudioKey = '', pbQueue = Promise.resolve();
+
+async function ensureBgAudioUri(){
+  const FS = fsPlugin();
+  if(!FS || !audioFile) return '';
+  const key = (audioFile.name||'audio') + '|' + audioFile.size + '|' + (audioFile.lastModified||0);
+  if(bgAudioUri && bgAudioKey === key) return bgAudioUri;
+  try{
+    await FS.mkdir({path:'playback', directory:'DATA', recursive:true});
+    const ext = ((audioFile.name||'').match(/\.[a-z0-9]+$/i)||['.audio'])[0];
+    const p = 'playback/audio' + ext;
+    await FS.writeFile({path:p, directory:'DATA', data:b64encode(await audioFile.arrayBuffer())});
+    const r = await FS.getUri({path:p, directory:'DATA'});
+    bgAudioUri = r.uri || '';
+    bgAudioKey = key;
+  }catch(e){ bgAudioUri = ''; }
+  return bgAudioUri;
+}
+
+function prepareBackground(){
+  const P = PB();
+  if(!P || !audioFile || bgHandoff) return;
+  pbQueue = pbQueue.then(async ()=>{
+    try{
+      const uri = await ensureBgAudioUri();
+      if(!uri) return;
+      await P.prepare({
+        uri,
+        sentences: sentences.map(s=>({start:+s.start.toFixed(3), end:+s.end.toFixed(3), text:s.text})),
+        index: currentIndex,
+        position: isFinite(audio.currentTime) ? audio.currentTime : 0,
+        playing: bgHandoff ? bgWasPlaying : !audio.paused,
+        loop: el('loop').checked,
+        gap: parseFloat(el('gap').value) || 0,
+        rate: parseFloat(el('rate').value) || 1,
+        title: audioFile.name || '逐句跟读'
+      });
+    }catch(e){}
+  });
+}
+
+let restoringFromBg = false;
+async function restoreFromBackground(){
+  const P = PB();
+  if(!P || restoringFromBg) return;
+  restoringFromBg = true;
+  try{
+    const st = await P.restore();
+    bgHandoff = false;
+    if(!st) return;
+    if(Number.isInteger(st.index) && st.index>=0 && sentences[st.index]) setCurrent(st.index);
+    const pos = Number(st.position)||0;
+    if(isFinite(audio.duration)) audio.currentTime = Math.min(pos, Math.max(0, audio.duration - 0.01));
+    if(st.loop!=null) setLoop(!!st.loop);
+    audio.playbackRate = parseFloat(el('rate').value) || 1;
+    if(st.playing && st.index>=0){
+      audio.play().catch(()=>{});
+      el('playBtn').textContent = '❚❚';
+    }else{
+      el('playBtn').textContent = '▶';
+    }
+  }catch(e){ bgHandoff = false; }
+  finally{ restoringFromBg = false; }
+}
+
+// 原生 Activity.onPause 会直接调用这一段，先把网页 audio 静音，避免后台两份声音。
+window.ShadowPauseBackground = function(){
+  bgWasPlaying = !audio.paused;
+  bgHandoff = true;
+  el('playBtn').textContent = '▶';
+};
+// 网页自身进入后台（WebView 暂停前）与原生生命周期事件双保险
+document.addEventListener('visibilitychange', ()=>{
+  if(!isNative()) return;
+  if(document.hidden){
+    bgWasPlaying = !audio.paused;
+    bgHandoff = true;
+    if(!audio.paused) audio.pause();
+  }else{
+    restoreFromBackground();
+  }
+});
+window.addEventListener('shadowForeground', ()=>restoreFromBackground());
+
+audio.addEventListener('play', ()=>prepareBackground());
+audio.addEventListener('pause', ()=>{ if(!bgHandoff) prepareBackground(); });
+audio.addEventListener('seeked', ()=>{ if(!bgHandoff) prepareBackground(); });
+
 el('seek').addEventListener('input', e=>{
   if(!isFinite(audio.duration)) return;
   audio.currentTime = parseFloat(e.target.value);
