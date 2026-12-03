@@ -33,7 +33,8 @@ public class PlaybackService extends Service {
     private static final String TAG = "ShadowPlayback";
     private static final String CHANNEL_ID = "shadow_playback";
     private static final int NOTIFICATION_ID = 20261202;
-    private static final long TICK_MS = 200;
+    private static final long TICK_MS = 100;          // 兜底轮询，主判定靠精确定时器
+    private static final long BOUNDARY_LEAD_MS = 40;  // 句尾前提前量，抵消解码与调度延迟
 
     public static final String ACTION_ACTIVATE = "com.shadowreader.app.PLAYBACK_ACTIVATE";
     public static final String ACTION_DEACTIVATE = "com.shadowreader.app.PLAYBACK_DEACTIVATE";
@@ -105,6 +106,8 @@ public class PlaybackService extends Service {
         prefLoop = loop;
         if (instance != null && instance.active) {
             instance.loop = loop;
+            instance.cancelBoundary();
+            instance.scheduleBoundary();
             instance.updateNotification();
         }
     }
@@ -154,6 +157,8 @@ public class PlaybackService extends Service {
     private MediaSession session;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private Runnable ticker;
+    private Runnable boundaryTask;
+    private Runnable gapResumeTask;
     private boolean active = false;
     private boolean playing = false;
     private boolean loop = false;
@@ -201,6 +206,7 @@ public class PlaybackService extends Service {
     public void onDestroy() {
         active = false;
         if (ticker != null) handler.removeCallbacks(ticker);
+        cancelBoundary();
         if (player != null) {
             try { if (player.isPlaying()) player.stop(); } catch (Exception ignored) { }
             player.release();
@@ -243,6 +249,7 @@ public class PlaybackService extends Service {
             startForeground(NOTIFICATION_ID, buildNotification());
             updateSession();
             startTicker();
+            scheduleBoundary();
         } catch (Exception e) {
             Log.e(TAG, "activate failed: " + e.getMessage());
             saveRuntimeToPrefs();
@@ -264,38 +271,8 @@ public class PlaybackService extends Service {
                 try {
                     if (playing && index >= 0 && index < ends.length) {
                         int pos = player.getCurrentPosition();
-                        if (pos >= (int) (ends[index] * 1000) - 60) {
-                            if (loop) {
-                                // 单句循环：句尾暂停 gap 毫秒后回到本句起点，与网页版时序一致
-                                playing = false;
-                                player.pause();
-                                int target = index;
-                                handler.postDelayed(new Runnable() {
-                                    @Override public void run() {
-                                        if (!active || player == null || target >= starts.length) return;
-                                        try {
-                                            player.seekTo((int) (starts[target] * 1000));
-                                            player.setPlaybackParams(new PlaybackParams().setSpeed((float) rate));
-                                            player.start();
-                                            playing = true;
-                                            updateNotification();
-                                            updateSession();
-                                        } catch (Exception ignored) { }
-                                    }
-                                }, (long) gapMs);
-                            } else if (index + 1 < starts.length) {
-                                index++;
-                                player.seekTo((int) (starts[index] * 1000));
-                                updateNotification();
-                                updateSession();
-                            } else {
-                                // 全部播完：保留通知为暂停态，下次点播放从头开始
-                                playing = false;
-                                player.pause();
-                                updateNotification();
-                                updateSession();
-                            }
-                        }
+                        // 主判定由精确边界定时器完成；这里只在定时器被系统延迟时兜底
+                        if (pos >= (int) (ends[index] * 1000) + 100) onBoundary();
                         saveRuntimeToPrefs();
                         updateSessionState();
                     }
@@ -308,6 +285,72 @@ public class PlaybackService extends Service {
         handler.postDelayed(ticker, TICK_MS);
     }
 
+    private void cancelBoundary() {
+        if (boundaryTask != null) { handler.removeCallbacks(boundaryTask); boundaryTask = null; }
+        if (gapResumeTask != null) { handler.removeCallbacks(gapResumeTask); gapResumeTask = null; }
+    }
+
+    /** 按当前句剩余媒体时间精确排定句尾事件；倍速会改变真实剩余时长。 */
+    private void scheduleBoundary() {
+        cancelBoundary();
+        if (!active || player == null || !playing || index < 0 || index >= ends.length) return;
+        long remainMs = (long) ((ends[index] * 1000 - player.getCurrentPosition()) / rate);
+        if (remainMs <= 0) return;
+        boundaryTask = new Runnable() {
+            @Override public void run() {
+                boundaryTask = null;
+                onBoundary();
+            }
+        };
+        handler.postDelayed(boundaryTask, Math.max(0, remainMs - BOUNDARY_LEAD_MS));
+    }
+
+    /** 句尾到达：立刻 pause + seek 回句首，杜绝越界读到下一句；静音等 gap 后再续播。 */
+    private void onBoundary() {
+        if (!active || player == null || !playing || index < 0 || index >= ends.length) return;
+        final int target = index;
+        if (loop) {
+            playing = false;
+            player.pause();
+            try { player.seekTo((int) (starts[target] * 1000)); } catch (Exception ignored) { }
+            saveRuntimeToPrefs();
+            updateNotification();
+            updateSession();
+            gapResumeTask = new Runnable() {
+                @Override public void run() {
+                    gapResumeTask = null;
+                    if (!active || player == null || target != index) return;
+                    try {
+                        player.setPlaybackParams(new PlaybackParams().setSpeed((float) rate));
+                        player.start();
+                        playing = true;
+                        saveRuntimeToPrefs();
+                        updateNotification();
+                        updateSession();
+                        scheduleBoundary();
+                    } catch (Exception ignored) { }
+                }
+            };
+            handler.postDelayed(gapResumeTask, (long) gapMs);
+        } else {
+            index++;
+            if (index < starts.length) {
+                try {
+                    player.seekTo((int) (starts[index] * 1000));
+                    player.setPlaybackParams(new PlaybackParams().setSpeed((float) rate));
+                    player.start();
+                } catch (Exception ignored) { }
+            } else {
+                playing = false;
+                try { player.pause(); } catch (Exception ignored) { }
+            }
+            saveRuntimeToPrefs();
+            updateNotification();
+            updateSession();
+            scheduleBoundary();
+        }
+    }
+
     private String currentText() {
         if (index >= 0 && index < texts.length && texts[index] != null) return texts[index];
         return "";
@@ -315,6 +358,7 @@ public class PlaybackService extends Service {
 
     private void play() {
         if (player == null) return;
+        cancelBoundary();
         try {
             if (player.getCurrentPosition() >= player.getDuration() - 100 && index >= 0 && index < starts.length) {
                 player.seekTo((int) (starts[index] * 1000));
@@ -325,11 +369,13 @@ public class PlaybackService extends Service {
             saveRuntimeToPrefs();
             updateNotification();
             updateSession();
+            scheduleBoundary();
         } catch (Exception e) { Log.w(TAG, "play: " + e.getMessage()); }
     }
 
     private void pause() {
         if (player == null) return;
+        cancelBoundary();
         try { if (player.isPlaying()) player.pause(); } catch (Exception ignored) { }
         playing = false;
         saveRuntimeToPrefs();
@@ -339,6 +385,7 @@ public class PlaybackService extends Service {
 
     private void next() {
         if (player == null || starts.length == 0) return;
+        cancelBoundary();
         index = Math.min(starts.length - 1, index + 1);
         try { player.seekTo((int) (starts[index] * 1000)); } catch (Exception ignored) { }
         playing = true;
@@ -346,10 +393,12 @@ public class PlaybackService extends Service {
         saveRuntimeToPrefs();
         updateNotification();
         updateSession();
+        scheduleBoundary();
     }
 
     private void previous() {
         if (player == null || starts.length == 0) return;
+        cancelBoundary();
         index = Math.max(0, index - 1);
         try { player.seekTo((int) (starts[index] * 1000)); } catch (Exception ignored) { }
         playing = true;
@@ -357,6 +406,7 @@ public class PlaybackService extends Service {
         saveRuntimeToPrefs();
         updateNotification();
         updateSession();
+        scheduleBoundary();
     }
 
     private void saveRuntimeToPrefs() {

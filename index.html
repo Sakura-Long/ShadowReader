@@ -492,6 +492,8 @@ let audioFile = null, audioUrl = null;
 let sentences = [];
 let currentIndex = -1;
 let loopPending = false;
+let boundaryTimer = null, loopResumeTimer = null;
+const LOOP_LEAD_MS = 40;       // 句尾前提前量，抵消播放事件与解码延迟，杜绝读到下一句
 let followEnabled = true;      // 播放跟随：当前句自动滚入可视区
 let rec = null, recChunks = [], recUrl = null, recStream = null;
 let bgHandoff = false;                 // 是否已把播放交给 Android 原生前台服务
@@ -510,6 +512,7 @@ function setLoop(on){
   if(isNative() && window.ShadowPlayback){
     window.ShadowPlayback.setLoop({loop:!!on}).catch(()=>{});
   }
+  if(!!on) scheduleBoundary(); else cancelBoundary();
 }
 function toggleLoop(){ setLoop(!el('loop').checked); }
 
@@ -1328,7 +1331,8 @@ function setCurrent(i){
 function playSentence(i){
   if(i<0 || i>=sentences.length) return;
   if(!audioFile){ toast('请先选择音频文件'); return; }
-  loopPending = false;   // 主动切句时清除上一次的循环等待，避免新句错过循环判定
+  cancelBoundary();      // 主动切句：清掉上一句的句尾定时器与循环等待
+  loopPending = false;
   setCurrent(i);
   audio.currentTime = sentences[i].start;
   audio.playbackRate = parseFloat(el('rate').value);
@@ -1337,6 +1341,7 @@ function playSentence(i){
 }
 function playPause(){
   if(audio.paused){
+    if(loopPending){ cancelBoundary(); loopPending = false; }   // 间隔等待中手动继续，直接重播本句
     if(currentIndex>=0 && audio.currentTime >= sentences[currentIndex].end-0.05){
       audio.currentTime = sentences[currentIndex].start;
     }
@@ -1348,6 +1353,49 @@ function playPause(){
     el('playBtn').textContent = '▶';
   }
 }
+/* 单句循环的句尾边界：精确定时器在句尾前触发，触发瞬间直接定位回句首。
+   与旧的 timeupdate 判定相比，回跳不再受 250ms 事件间隔影响，不会读到下一句。 */
+function cancelBoundary(){
+  if(boundaryTimer){ clearTimeout(boundaryTimer); boundaryTimer=null; }
+  if(loopResumeTimer){ clearTimeout(loopResumeTimer); loopResumeTimer=null; }
+}
+function scheduleBoundary(){
+  if(boundaryTimer){ clearTimeout(boundaryTimer); boundaryTimer=null; }
+  if(!el('loop').checked || currentIndex<0 || audio.paused || loopPending ||
+     !sentences[currentIndex]) return;
+  const s = sentences[currentIndex];
+  const remain = s.end - audio.currentTime;
+  if(remain <= 0) return;
+  const rate = parseFloat(el('rate').value) || 1;
+  const ms = Math.max(0, remain/rate*1000 - LOOP_LEAD_MS);
+  boundaryTimer = setTimeout(()=>{
+    boundaryTimer = null;
+    if(el('loop').checked && currentIndex>=0 && !audio.paused && sentences[currentIndex]){
+      finishSentence(currentIndex);
+    }
+  }, ms);
+}
+function finishSentence(i){
+  if(loopPending) return;
+  const s = sentences[i];
+  if(!s) return;
+  loopPending = true;
+  if(boundaryTimer){ clearTimeout(boundaryTimer); boundaryTimer=null; }
+  audio.pause();
+  audio.currentTime = s.start;   // 立刻离开句尾越界区，gap 期间停在本句起点
+  el('seek').value = s.start;
+  prepareBackground(true);       // 同步原生状态：位置=句首、仍在播放序列中（gap 期间切后台也能接管）
+  loopResumeTimer = setTimeout(()=>{
+    loopResumeTimer = null;
+    loopPending = false;
+    if(el('loop').checked && currentIndex===i && sentences[i]){
+      audio.playbackRate = parseFloat(el('rate').value) || 1;
+      audio.play().catch(()=>{});
+      el('playBtn').textContent = '❚❚';
+    }
+  }, (parseFloat(el('gap').value)||0)*1000);
+}
+
 audio.addEventListener('timeupdate', ()=>{
   const t = audio.currentTime;
   el('seek').value = t;
@@ -1355,27 +1403,14 @@ audio.addEventListener('timeupdate', ()=>{
   drawWave();
   if(!sentences.length) return;
 
-  // 单句循环：判定必须优先于 currentIndex 自动推进，且等待间隔内冻结推进。
-  // 旧实现先 setCurrent(idx) 把 currentIndex 推进到下一句，再拿它判断句尾，
-  // 一旦 timeupdate 落在跨句之后，判定对象就变成了下一句 —— 循环永远不触发；
-  // 另外原窗口仅 60ms，比 timeupdate 触发间隔（约 250ms）还窄，极易整个跳过。
+  // 单句循环由 scheduleBoundary() 的精确定时器负责；这里只兜底明显越界的情况。
+  // 旧版把判定放在 timeupdate 里且只提前 60ms：timeupdate 间隔约 250ms，
+  // 触发时播放头早已越过句尾，用户会听到下一句的一两个单词才回跳。
   if(loopPending) return;  // 等待 gap 期间不让自动推进把循环目标带走
   if(el('loop').checked && currentIndex>=0 && sentences[currentIndex] &&
-     sentences[currentIndex].end > sentences[currentIndex].start &&
-     t >= sentences[currentIndex].end - 0.06){
-    loopPending = true;
-    const i = currentIndex;
-    audio.pause();
-    setTimeout(()=>{
-      loopPending = false;
-      if(el('loop').checked && currentIndex===i && sentences[i]){
-        audio.currentTime = sentences[i].start;
-        audio.playbackRate = parseFloat(el('rate').value);
-        audio.play().catch(()=>{});
-        el('playBtn').textContent = '❚❚';
-      }
-    }, parseFloat(el('gap').value)*1000);
-    return;  // 关键：触发回跳后不再推进到下一句
+     t >= sentences[currentIndex].end + 0.15){
+    finishSentence(currentIndex);
+    return;
   }
 
   let idx = -1;
@@ -1418,7 +1453,7 @@ async function ensureBgAudioUri(){
   return bgAudioUri;
 }
 
-function prepareBackground(){
+function prepareBackground(forcePlaying){
   const P = PB();
   if(!P || !audioFile || bgHandoff) return;
   pbQueue = pbQueue.then(async ()=>{
@@ -1430,7 +1465,7 @@ function prepareBackground(){
         sentences: sentences.map(s=>({start:+s.start.toFixed(3), end:+s.end.toFixed(3), text:s.text})),
         index: currentIndex,
         position: isFinite(audio.currentTime) ? audio.currentTime : 0,
-        playing: bgHandoff ? bgWasPlaying : !audio.paused,
+        playing: bgHandoff ? bgWasPlaying : (forcePlaying ? true : !audio.paused),
         loop: el('loop').checked,
         gap: parseFloat(el('gap').value) || 0,
         rate: parseFloat(el('rate').value) || 1,
@@ -1483,9 +1518,20 @@ document.addEventListener('visibilitychange', ()=>{
 });
 window.addEventListener('shadowForeground', ()=>restoreFromBackground());
 
-audio.addEventListener('play', ()=>prepareBackground());
-audio.addEventListener('pause', ()=>{ if(!bgHandoff) prepareBackground(); });
-audio.addEventListener('seeked', ()=>{ if(!bgHandoff) prepareBackground(); });
+audio.addEventListener('play', ()=>{
+  if(!loopPending) scheduleBoundary();
+  prepareBackground();
+});
+audio.addEventListener('pause', ()=>{
+  if(loopPending) return;   // 循环回跳的内部暂停，不代表用户停止播放
+  cancelBoundary();
+  if(!bgHandoff) prepareBackground();
+});
+audio.addEventListener('seeked', ()=>{
+  if(loopPending) return;   // finishSentence 已同步过原生状态，这里不重复写
+  scheduleBoundary();
+  if(!bgHandoff) prepareBackground();
+});
 
 el('seek').addEventListener('input', e=>{
   if(!isFinite(audio.duration)) return;
@@ -1495,7 +1541,10 @@ el('playBtn').addEventListener('click', playPause);
 el('prevBtn').addEventListener('click', ()=>playSentence(Math.max(0, currentIndex-1)));
 el('nextBtn').addEventListener('click', ()=>playSentence(Math.min(sentences.length-1, currentIndex+1)));
 el('replayBtn').addEventListener('click', ()=>playSentence(currentIndex));
-el('rate').addEventListener('change', ()=>{ audio.playbackRate = parseFloat(el('rate').value); });
+el('rate').addEventListener('change', ()=>{
+  audio.playbackRate = parseFloat(el('rate').value);
+  scheduleBoundary();   // 倍速改变后剩余时间变化，必须重排句尾定时器
+});
 
 /* ---------- 录音 / A-B ---------- */
 async function toggleRecord(){
