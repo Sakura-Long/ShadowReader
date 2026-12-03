@@ -148,6 +148,8 @@ button.recording{background:var(--danger);border-color:transparent;color:#fff;an
 .sentence .num{font-size:11px;color:var(--muted);padding-top:3px;text-align:center;
   font-variant-numeric:tabular-nums}
 .sentence.playing .num{color:var(--accent);font-weight:700}
+.sentence .num.has-rec{color:var(--success);font-weight:700}
+.sentence .num.has-rec::after{content:'●';display:block;font-size:8px;line-height:1;margin-top:2px}
 .sentence .txt{font-size:14px;line-height:1.6}
 .sentence .txt.editing{background:var(--input);border:1px solid var(--accent);
   border-radius:8px;padding:7px;width:100%;color:var(--text);font-family:inherit;
@@ -499,7 +501,8 @@ let loopPending = false;
 let boundaryTimer = null, loopResumeTimer = null;
 const LOOP_LEAD_MS = 40;       // 句尾前提前量，抵消播放事件与解码延迟，杜绝读到下一句
 let followEnabled = true;      // 播放跟随：当前句自动滚入可视区
-let rec = null, recChunks = [], recUrl = null, recStream = null;
+let rec = null, recChunks = [], recStream = null, recTarget = -1, recAbTimer = null;
+const recStore = {};   // 录音按句子索引绑定：{ [i]: {blob, url} }，随方案持久化
 let bgHandoff = false;                 // 是否已把播放交给 Android 原生前台服务
 let bgWasPlaying = false;              // 切后台前一刻网页是否在播放（防止异步 prepare 覆盖成暂停）
 let waveBuf = null, wavePeaks = [], dragCut = -1;
@@ -614,11 +617,18 @@ const Store = {
     return packs;
   },
   async save(pack){
+    // 录音按句存为 base64 映射：{ "句索引": base64 }，两端格式一致
+    const recs = {};
+    for(const k of Object.keys(recStore)){
+      if(recStore[k] && recStore[k].blob){
+        try{ recs[k] = b64encode(await recStore[k].blob.arrayBuffer()); }catch(e){}
+      }
+    }
     if(!isNative()){
       const body = {
         id:pack.id, name:pack.name, audioName:pack.audioName, audioType:pack.audioType,
         text:pack.text, sentences:pack.sentences, settings:pack.settings,
-        createdAt:pack.createdAt, updatedAt:pack.updatedAt, audioBase64:''
+        createdAt:pack.createdAt, updatedAt:pack.updatedAt, audioBase64:'', recordings:recs
       };
       if(pack.audioBlob){ body.audioBase64 = b64encode(await pack.audioBlob.arrayBuffer()); }
       return api('/api/save', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
@@ -629,7 +639,7 @@ const Store = {
     const meta = {
       name:pack.name, text:pack.text, sentences:pack.sentences, settings:pack.settings,
       createdAt:pack.createdAt, updatedAt:pack.updatedAt,
-      audioName:pack.audioName, audioType:pack.audioType
+      audioName:pack.audioName, audioType:pack.audioType, recordings:recs
     };
     await FS.writeFile({path:fsPath(pack.id,'pack.json'), directory:'DATA',
                         data:JSON.stringify(meta), encoding:'utf8'});
@@ -645,7 +655,7 @@ const Store = {
         if(!r.ok) throw new Error('音频文件缺失');
         return r.arrayBuffer();
       });
-      return {pack:p, audio:ab};
+      return {pack:p, audio:ab, recordings:p.recordings||{}};
     }
     const FS = fsPlugin();
     if(!FS) throw new Error('文件系统插件不可用');
@@ -657,7 +667,7 @@ const Store = {
       const r = await FS.readFile({path:fsPath(id, pack.audioName||'audio'), directory:'DATA'});
       ab = b64decode(r.data);
     }catch(e){}
-    return {pack, audio:ab};
+    return {pack, audio:ab, recordings:pack.recordings||{}};
   },
   async remove(id){
     if(!isNative()) return api('/api/delete?id='+encodeURIComponent(id), {method:'DELETE'});
@@ -1410,6 +1420,7 @@ function renderSentences(keepScroll){
     d.dataset.i = i;
     const num = document.createElement('div');
     num.className = 'num'; num.textContent = String(i+1);
+    if(recStore[i]) num.classList.add('has-rec');   // 该句有录音的标记
     const txt = document.createElement('div');
     txt.className = 'txt'; txt.textContent = s.text;
     bindSentenceEdit(txt, i);
@@ -1708,10 +1719,22 @@ el('rate').addEventListener('change', ()=>{
   scheduleBoundary();   // 倍速改变后剩余时间变化，必须重排句尾定时器
 });
 
-/* ---------- 录音 / A-B ---------- */
+/* ---------- 录音 / A-B（录音按句绑定，随方案持久化） ---------- */
+function recIndexForTarget(){
+  // 录音归属于「当前句」。未点句时用播放头位置推断，避免用户录完不知道归到哪句。
+  if(currentIndex>=0) return currentIndex;
+  if(isFinite(audio.currentTime)){
+    for(let i=0;i<sentences.length;i++){
+      if(audio.currentTime>=sentences[i].start && audio.currentTime<sentences[i].end) return i;
+    }
+  }
+  return -1;
+}
 async function toggleRecord(){
   const btn = el('recBtn');
-  if(rec && rec.state==='recording'){ rec.stop(); return; }
+  if(rec && rec.state==='recording'){ rec.stop(); return; }   // onstop 里完成保存
+  const idx = recIndexForTarget();
+  if(idx<0){ toast('请先点一句（或播放某一句）再录音，录音会绑定到当前句'); return; }
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
     toast('当前环境不支持录音，请通过 bat 用 localhost 打开'); return;
   }
@@ -1720,49 +1743,69 @@ async function toggleRecord(){
   }catch(err){
     toast('麦克风不可用：' + (err && err.message ? err.message : String(err))); return;
   }
+  let mime = '';
+  for(const t of ['audio/webm;codecs=opus','audio/webm','audio/mp4']){
+    try{ if(MediaRecorder.isTypeSupported(t)){ mime=t; break; } }catch(e){}
+  }
   try{
-    rec = new MediaRecorder(recStream);
+    rec = mime ? new MediaRecorder(recStream, {mimeType:mime}) : new MediaRecorder(recStream);
   }catch(err){
     recStream.getTracks().forEach(t=>t.stop());
     toast('MediaRecorder 初始化失败：' + err.message); return;
   }
+  recTarget = idx;
   recChunks = [];
   rec.ondataavailable = e=>{ if(e.data.size) recChunks.push(e.data); };
   rec.onstop = ()=>{
-    const blob = new Blob(recChunks, {type:rec.mimeType || 'audio/webm'});
-    if(recUrl) URL.revokeObjectURL(recUrl);
-    recUrl = URL.createObjectURL(blob);
-    el('recAudio').src = recUrl;
+    const blob = new Blob(recChunks, {type:rec.mimeType || mime || 'audio/webm'});
     if(recStream) recStream.getTracks().forEach(t=>t.stop());
     btn.textContent = '● 录音';
     btn.classList.remove('recording');
-    toast('录音完成，点「我的」回放，或点「A/B 对比」');
+    if(!blob.size){ toast('录音为空，请检查麦克风后重试'); return; }
+    const old = recStore[recTarget];
+    if(old && old.url) URL.revokeObjectURL(old.url);
+    recStore[recTarget] = {blob, url:URL.createObjectURL(blob)};
+    const r = el('recAudio');
+    r.src = recStore[recTarget].url;
+    renderSentences(true);   // 刷新句子上的录音标记
+    toast('第 ' + (recTarget+1) + ' 句录音完成（' + (blob.size/1024).toFixed(0) +
+          ' KB）。点「我的」回放，或点「A/B 对比」');
   };
   rec.start();
   btn.textContent = '■ 停止';
   btn.classList.add('recording');
-  toast('录音中... 再按一次停止');
+  toast('正在录第 ' + (idx+1) + ' 句… 再按一次停止');
 }
 el('recBtn').addEventListener('click', toggleRecord);
+
+// 回放始终复用同一个 <audio> 元素，并把失败原因显示出来，杜绝"点了没反应"
+function playRecording(idx){
+  const item = recStore[idx];
+  if(!item){ toast('第 ' + (idx+1) + ' 句还没有录音，先选中该句并点「● 录音」'); return false; }
+  const r = el('recAudio');
+  r.pause();
+  r.src = item.url;
+  r.playbackRate = 1;   // 回放自己的录音保持原速，便于听清差异
+  r.play().catch(err=>toast('录音回放失败：' + (err && err.message ? err.message : String(err))));
+  return true;
+}
 el('myBtn').addEventListener('click', ()=>{
-  if(!recUrl){ toast('还没有录音'); return; }
-  const r = new Audio(recUrl);
-  r.playbackRate = parseFloat(el('rate').value);
-  r.play().catch(()=>{});
+  const idx = recIndexForTarget();
+  if(idx<0){ toast('请先点一句，再点「我的」回放该句录音'); return; }
+  playRecording(idx);
 });
 el('abBtn').addEventListener('click', ()=>{
-  if(!recUrl){ toast('还没有录音'); return; }
-  if(currentIndex<0 || !sentences[currentIndex]){ toast('先选一句'); return; }
-  audio.pause();
-  const s = sentences[currentIndex];
-  audio.currentTime = s.start;
-  audio.playbackRate = parseFloat(el('rate').value);
-  audio.play().catch(()=>{});
+  const idx = recIndexForTarget();
+  if(idx<0){ toast('请先点一句，再点「A/B 对比」'); return; }
+  if(!recStore[idx]){ toast('第 ' + (idx+1) + ' 句还没有录音，先录这一句再做 A/B 对比'); return; }
+  clearTimeout(recAbTimer);
+  el('recAudio').pause();
+  const s = sentences[idx];
+  playSentence(idx);   // 复用统一的播放入口，避免状态不一致
   const durMs = Math.max(300, (s.end - s.start)*1000 + 250);
-  setTimeout(()=>{
+  recAbTimer = setTimeout(()=>{
     audio.pause();
-    const r = new Audio(recUrl);
-    r.play().catch(()=>{});
+    playRecording(idx);
   }, durMs);
 });
 
@@ -1838,12 +1881,29 @@ async function savePack(asNew){
   }catch(err){ toast('保存失败：' + (err && err.message ? err.message : String(err))); }
   finally{ btn.disabled = false; }
 }
+function restoreRecordings(recs){
+  // 先释放上一套方案的录音 blob URL，避免内存泄漏
+  for(const k of Object.keys(recStore)){
+    if(recStore[k] && recStore[k].url) URL.revokeObjectURL(recStore[k].url);
+  }
+  for(const k of Object.keys(recStore)) delete recStore[k];
+  const src = recs||{};
+  for(const k of Object.keys(src)){
+    try{
+      const blob = new Blob([b64decode(src[k])], {type:'audio/webm'});
+      recStore[k] = {blob, url:URL.createObjectURL(blob)};
+    }catch(e){}
+  }
+  el('recAudio').pause();
+  renderSentences(true);
+}
 async function loadPack(){
   const id = el('projSel').value;
   if(!id){ toast('请先选择一个方案'); return; }
   try{
     const loaded = await Store.load(id);
     const p = loaded.pack, ab = loaded.audio;
+    restoreRecordings(loaded.recordings);
     audio.pause();
     const st = p.settings || {};
     if(st.thresh!=null) el('thresh').value = st.thresh;
@@ -1936,8 +1996,14 @@ function safeFileName(name){
    ASR 对齐、波形拖动、双击改句、切句等操作只修改内存里的 sentences/text，
    而导出走的是磁盘 Store.load()。若不做比对，用户刚对齐完就导出会把旧时间轴
    打包出去。这里按「当前内存快照」与「磁盘方案」逐字段比对，覆盖所有改动入口。 */
-function currentPackSnapshot(){
+async function currentPackSnapshot(){
   if(!audioFile) return null;
+  const recs = {};
+  for(const k of Object.keys(recStore)){
+    if(recStore[k] && recStore[k].blob){
+      try{ recs[k] = b64encode(await recStore[k].blob.arrayBuffer()); }catch(e){}
+    }
+  }
   return {
     text: cleanMarkdown(el('text').value),
     sentences: sentences.map(s=>({text:s.text, start:+s.start.toFixed(3), end:+s.end.toFixed(3)})),
@@ -1945,7 +2011,8 @@ function currentPackSnapshot(){
       thresh: el('thresh').value, minSil: el('minSil').value,
       rate: el('rate').value, gap: el('gap').value, loop: el('loop').checked
     },
-    audioName: audioFile.name, audioType: audioFile.type||'audio/mpeg'
+    audioName: audioFile.name, audioType: audioFile.type||'audio/mpeg',
+    recordings: recs
   };
 }
 function snapshotEqualsPack(pack, snap){
@@ -1964,6 +2031,13 @@ function snapshotEqualsPack(pack, snap){
   }
   if(!!as.loop !== !!bs.loop) return false;
   if((pack.audioName||'') !== (snap.audioName||'')) return false;
+  // 录音集合（句索引 + 大小）变化也要触发自动保存
+  const ar = pack.recordings||{}, br = snap.recordings||{};
+  const ak = Object.keys(ar).sort().join(','), bk = Object.keys(br).sort().join(',');
+  if(ak !== bk) return false;
+  for(const k of Object.keys(br)){
+    if((ar[k]||'').length !== (br[k]||'').length) return false;
+  }
   return true;
 }
 async function exportPackBundle(){
@@ -1974,14 +2048,14 @@ async function exportPackBundle(){
   try{
     toast('正在打包，请稍候…');
     const loaded = await Store.load(id);
-    let p = loaded.pack, audioAB = loaded.audio;
+    let p = loaded.pack, audioAB = loaded.audio, recs = loaded.recordings||{};
     // 内存与磁盘不一致时先落盘再打包，避免把旧时间轴导出到手机
-    const snap = currentPackSnapshot();
+    const snap = await currentPackSnapshot();
     if(snap && String(activePackId)===String(id) && !snapshotEqualsPack(p, snap)){
       toast('检测到未保存的改动，正在自动保存后再导出…');
       await savePack(false);
       const fresh = await Store.load(id);
-      p = fresh.pack; audioAB = fresh.audio;
+      p = fresh.pack; audioAB = fresh.audio; recs = fresh.recordings||{};
     }
     const bundle = {
       format: PACK_FORMAT, version: 1, app:'shadow-reader',
@@ -1990,7 +2064,8 @@ async function exportPackBundle(){
         name:p.name||'未命名', text:p.text||'', sentences:p.sentences||[],
         settings:p.settings||{}, audioName:p.audioName||'audio',
         audioType:p.audioType||'audio/*',
-        createdAt:p.createdAt||Date.now(), updatedAt:p.updatedAt||Date.now()
+        createdAt:p.createdAt||Date.now(), updatedAt:p.updatedAt||Date.now(),
+        recordings:recs
       },
       audioBase64: audioAB ? b64encode(audioAB) : ''
     };
@@ -2047,6 +2122,7 @@ async function importPackBundle(file){
       text:p.text||'', sentences:p.sentences, settings:p.settings||{}
     };
     await Store.save(npack);
+    restoreRecordings(data.pack.recordings);
     await refreshPacks(npack.id, true);
     el('projSel').value = String(npack.id);
     toast('已导入方案包：' + npack.name + (audioBlob?'':'（音频缺失，需重新选音频）'));

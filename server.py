@@ -234,6 +234,32 @@ class Handler(BaseHTTPRequestHandler):
                     f.write(base64.b64decode(audio_b64))
             except Exception as e:
                 return self._json({'error': '写入音频失败: %s' % e}, 500)
+        # 逐句录音：{"句索引": base64}，与音频分开存放，随 pack.json 一起保存
+        recs = obj.get('recordings') or {}
+        if not isinstance(recs, dict):
+            recs = {}
+        clean_recs = {}
+        for k, v in recs.items():
+            key = str(k)
+            if not key.isdigit() or not isinstance(v, str) or not v:
+                continue
+            try:
+                raw = base64.b64decode(v, validate=True)
+            except Exception:
+                continue
+            if len(raw) > 30 * 1024 * 1024:   # 单句录音上限 30MB，防误写
+                continue
+            with open(os.path.join(d, 'rec_' + key + '.webm'), 'wb') as f:
+                f.write(raw)
+            clean_recs[key] = v
+        # 清理已不再引用的旧录音文件（例如用户重新切句后句数变少）
+        for fn in os.listdir(d):
+            if fn.startswith('rec_') and fn.endswith('.webm'):
+                if fn[4:-5] not in clean_recs:
+                    try:
+                        os.remove(os.path.join(d, fn))
+                    except OSError:
+                        pass
         meta = {
             'id': pid, 'name': str(obj.get('name') or '未命名'),
             'audioName': audio_name,
@@ -244,6 +270,7 @@ class Handler(BaseHTTPRequestHandler):
             'settings': obj.get('settings') or {},
             'createdAt': obj.get('createdAt') or int(__import__('time').time() * 1000),
             'updatedAt': obj.get('updatedAt') or int(__import__('time').time() * 1000),
+            'recordings': clean_recs,
         }
         try:
             write_json(os.path.join(d, META), meta)
