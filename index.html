@@ -1932,6 +1932,40 @@ const PACK_FORMAT = 'shadow-reader-pack';
 function safeFileName(name){
   return String(name||'方案').replace(/[\\/:*?"<>|]/g,'_').slice(0,80);
 }
+/* ---------- 导出前未保存改动检测 ----------
+   ASR 对齐、波形拖动、双击改句、切句等操作只修改内存里的 sentences/text，
+   而导出走的是磁盘 Store.load()。若不做比对，用户刚对齐完就导出会把旧时间轴
+   打包出去。这里按「当前内存快照」与「磁盘方案」逐字段比对，覆盖所有改动入口。 */
+function currentPackSnapshot(){
+  if(!audioFile) return null;
+  return {
+    text: cleanMarkdown(el('text').value),
+    sentences: sentences.map(s=>({text:s.text, start:+s.start.toFixed(3), end:+s.end.toFixed(3)})),
+    settings: {
+      thresh: el('thresh').value, minSil: el('minSil').value,
+      rate: el('rate').value, gap: el('gap').value, loop: el('loop').checked
+    },
+    audioName: audioFile.name, audioType: audioFile.type||'audio/mpeg'
+  };
+}
+function snapshotEqualsPack(pack, snap){
+  if(!pack || !snap) return false;
+  if((pack.text||'') !== (snap.text||'')) return false;
+  const a = pack.sentences||[], b = snap.sentences||[];
+  if(a.length !== b.length) return false;
+  for(let i=0;i<a.length;i++){
+    if(String(a[i].text||'') !== String(b[i].text||'')) return false;
+    if(Math.abs((+a[i].start||0)-b[i].start) > 0.0015) return false;
+    if(Math.abs((+a[i].end||0)-b[i].end) > 0.0015) return false;
+  }
+  const as = pack.settings||{}, bs = snap.settings||{};
+  for(const k of ['thresh','minSil','rate','gap']){
+    if(String(as[k]==null?'':as[k]) !== String(bs[k]==null?'':bs[k])) return false;
+  }
+  if(!!as.loop !== !!bs.loop) return false;
+  if((pack.audioName||'') !== (snap.audioName||'')) return false;
+  return true;
+}
 async function exportPackBundle(){
   const id = el('projSel').value;
   if(!id){ toast('请先选择一个方案'); return; }
@@ -1940,7 +1974,15 @@ async function exportPackBundle(){
   try{
     toast('正在打包，请稍候…');
     const loaded = await Store.load(id);
-    const p = loaded.pack, audioAB = loaded.audio;
+    let p = loaded.pack, audioAB = loaded.audio;
+    // 内存与磁盘不一致时先落盘再打包，避免把旧时间轴导出到手机
+    const snap = currentPackSnapshot();
+    if(snap && String(activePackId)===String(id) && !snapshotEqualsPack(p, snap)){
+      toast('检测到未保存的改动，正在自动保存后再导出…');
+      await savePack(false);
+      const fresh = await Store.load(id);
+      p = fresh.pack; audioAB = fresh.audio;
+    }
     const bundle = {
       format: PACK_FORMAT, version: 1, app:'shadow-reader',
       exportedAt: new Date().toISOString(),
