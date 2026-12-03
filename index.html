@@ -503,6 +503,92 @@ const LOOP_LEAD_MS = 40;       // 句尾前提前量，抵消播放事件与解�
 let followEnabled = true;      // 播放跟随：当前句自动滚入可视区
 let rec = null, recChunks = [], recStream = null, recTarget = -1, recAbTimer = null;
 const recStore = {};   // 录音按句子索引绑定：{ [i]: {blob, url} }，随方案持久化
+let micPrewarmStream = null;           // 预热麦克风：页面加载即打开，消除 AudioRecord 硬件预热期
+
+/* ---------- 录音头部静音裁剪（根治"回放少前面几秒"）----------
+ * 真实录音证据：用户录一整句，文件前 1.75s 全是静音（麦克风预热期），
+ * ASR 只识别出后半句。硬件预热在 JS 层无法消除，只能录后裁掉头部静音。
+ * 算法：20ms 窗口 RMS，阈值 max(绝对 300, 峰值*0.12)，连续 3 窗超阈值才算有声，
+ * 保留 80ms 前置；全程低能量判为空录音。裁剪后 PCM 编成 WAV，避免 Opus 二次编码引入新延迟。
+ */
+function trimLeadingSilence(audioBuffer, opts){
+  const o = opts || {};
+  const sr = audioBuffer.sampleRate;
+  const chans = audioBuffer.numberOfChannels;
+  const len = audioBuffer.length;
+  const ch0 = audioBuffer.getChannelData(0);
+  const win = Math.max(1, Math.floor(sr * 0.02));       // 20ms 窗
+  const absThr = o.absThr || 300;
+  const relRatio = o.relRatio || 0.12;
+  const leadMs = o.leadMs != null ? o.leadMs : 80;
+
+  // 逐窗 RMS
+  const rms = [];
+  for(let k=0;k<len;k+=win){
+    let sum=0, c=0;
+    for(let j=k;j<Math.min(k+win,len);j++){ const v=ch0[j]; sum+=v*v; c++; }
+    rms.push(c ? Math.sqrt(sum/c) : 0);
+  }
+  let peak = 0;
+  for(const r of rms) if(r>peak) peak=r;
+  // 全程能量过低 -> 空录音（判据用原始振幅，WAV 振幅 0..1，对应 PCM 约 *32767）
+  const ampThr = Math.max(0.006, (absThr/32767));
+  if(peak < ampThr){
+    return { empty:true, trimStartSec:0, buffer:null };
+  }
+  const thr = Math.max(ampThr, peak*relRatio);
+  let first = -1;
+  for(let i=0;i<rms.length-2;i++){
+    if(rms[i]>thr && rms[i+1]>thr && rms[i+2]>thr){ first=i; break; }
+  }
+  if(first<0){
+    return { empty:true, trimStartSec:0, buffer:null };
+  }
+  const trimStartSec = Math.max(0, first*win/sr - leadMs/1000);
+  const startSample = Math.floor(trimStartSec*sr);
+  const newLen = len - startSample;
+  if(newLen <= sr*0.15){ return { empty:true, trimStartSec:0, buffer:null }; }
+
+  // 用 AudioContext 造一个裁剪后的 buffer（保留所有声道）
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  const tmp = new Ctx({sampleRate:sr});
+  const out = tmp.createBuffer(chans, newLen, sr);
+  for(let c=0;c<chans;c++){
+    const src = audioBuffer.getChannelData(c);
+    const dst = out.getChannelData(c);
+    for(let i=0;i<newLen;i++) dst[i] = src[startSample+i];
+  }
+  try{ if(tmp.close) tmp.close(); }catch(e){}
+  return { empty:false, trimStartSec, buffer:out };
+}
+
+// AudioBuffer -> WAV Blob（16bit PCM），回放走 WAV 不依赖 Opus seek
+function encodeWav(buffer){
+  const sr = buffer.sampleRate;
+  const chans = buffer.numberOfChannels;
+  const len = buffer.length;
+  const bytesPerSample = 2;
+  const dataLen = len*chans*bytesPerSample;
+  const ab = new ArrayBuffer(44+dataLen);
+  const dv = new DataView(ab);
+  const ws = (off,s)=>{ for(let i=0;i<s.length;i++) dv.setUint8(off+i, s.charCodeAt(i)); };
+  ws(0,'RIFF'); dv.setUint32(4, 36+dataLen, true); ws(8,'WAVE');
+  ws(12,'fmt '); dv.setUint32(16,16,true); dv.setUint16(20,1,true);
+  dv.setUint16(22,chans,true); dv.setUint32(24,sr,true);
+  dv.setUint32(28,sr*chans*bytesPerSample,true); dv.setUint16(32,chans*bytesPerSample,true);
+  dv.setUint16(34,16,true); ws(36,'data'); dv.setUint32(40,dataLen,true);
+  const chansData = [];
+  for(let c=0;c<chans;c++) chansData.push(buffer.getChannelData(c));
+  let off=44;
+  for(let i=0;i<len;i++){
+    for(let c=0;c<chans;c++){
+      let v=chansData[c][i]; v = v< -1 ? -1 : v>1 ? 1 : v;
+      dv.setInt16(off, v<0 ? v*0x8000 : v*0x7fff, true); off+=2;
+    }
+  }
+  return new Blob([ab], {type:'audio/wav'});
+}
+
 let bgHandoff = false;                 // 是否已把播放交给 Android 原生前台服务
 let bgWasPlaying = false;              // 切后台前一刻网页是否在播放（防止异步 prepare 覆盖成暂停）
 let waveBuf = null, wavePeaks = [], dragCut = -1;
@@ -1747,11 +1833,13 @@ async function toggleRecord(){
   cancelBoundary();
   loopPending = false;
   el('playBtn').textContent = '▶';
+  // 复用预热流（已热，消除硬件预热期）；没有则现开（首次可能仍有一段静音，录后会裁剪兜底）
   try{
-    recStream = await navigator.mediaDevices.getUserMedia({audio:true});
+    recStream = await prewarmMic();
   }catch(err){
     toast('麦克风不可用：' + (err && err.message ? err.message : String(err))); return;
   }
+  if(!recStream){ toast('麦克风不可用：请允许麦克风权限后重试'); return; }
   let mime = '';
   for(const t of ['audio/webm;codecs=opus','audio/webm','audio/mp4']){
     try{ if(MediaRecorder.isTypeSupported(t)){ mime=t; break; } }catch(e){}
@@ -1765,20 +1853,44 @@ async function toggleRecord(){
   recTarget = idx;
   recChunks = [];
   rec.ondataavailable = e=>{ if(e.data.size) recChunks.push(e.data); };
-  rec.onstop = ()=>{
+  rec.onstop = async ()=>{
     const blob = new Blob(recChunks, {type:rec.mimeType || mime || 'audio/webm'});
-    if(recStream) recStream.getTracks().forEach(t=>t.stop());
+    // 不 stop 预热流：保留它供下次录音复用，避免每次都经历硬件预热期
     btn.textContent = '● 录音';
     btn.classList.remove('recording');
     if(!blob.size){ toast('录音为空，请检查麦克风后重试'); return; }
-    const old = recStore[recTarget];
+    const target = recTarget;
+
+    // 解码 -> 裁掉头部静音（麦克风预热期）-> 编成 WAV。失败则回退原始 blob，绝不丢录音。
+    let finalBlob = blob, trimSec = 0, isEmpty = false;
+    try{
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new Ctx();
+      let decoded = null;
+      try{ decoded = await ctx.decodeAudioData(await blob.arrayBuffer()); }
+      finally{ try{ if(ctx.close) ctx.close(); }catch(e){} }
+      if(decoded){
+        const r = trimLeadingSilence(decoded);
+        if(r.empty){ isEmpty = true; }
+        else if(r.trimStartSec > 0.05){
+          finalBlob = encodeWav(r.buffer);
+          trimSec = r.trimStartSec;
+        }
+      }
+    }catch(err){
+      console.warn('录音裁剪失败，使用原始录音：', err);
+    }
+    if(isEmpty){
+      toast('第 ' + (target+1) + ' 句没检测到声音（可能麦克风刚启动）。请再录一次，开口前稍等半秒');
+      return;
+    }
+    const old = recStore[target];
     if(old && old.url) URL.revokeObjectURL(old.url);
-    recStore[recTarget] = {blob, url:URL.createObjectURL(blob)};
-    // 不在录音结束时给 recAudio 赋 src：回放统一走 playRecording() 新建 URL，
-    // 避免 WebView 里「先赋旧 URL 再赋新 URL」的竞态导致播放位置错乱。
+    recStore[target] = {blob:finalBlob, url:URL.createObjectURL(finalBlob)};
     renderSentences(true);   // 刷新句子上的录音标记
-    toast('第 ' + (recTarget+1) + ' 句录音完成（' + (blob.size/1024).toFixed(0) +
-          ' KB）。点「我的」回放，或点「A/B 对比」');
+    const note = trimSec>0.05 ? ('，已去掉开头 ' + trimSec.toFixed(1) + 's 静音') : '';
+    toast('第 ' + (target+1) + ' 句录音完成（' + (finalBlob.size/1024).toFixed(0) +
+          ' KB' + note + '）。点「我的」回放，或点「A/B 对比」');
   };
   rec.start();
   btn.textContent = '■ 停止';
@@ -2484,6 +2596,24 @@ el('followBtn').addEventListener('click', ()=>{
 });
 el('follow').addEventListener('change', ()=>{ setFollow(el('follow').checked); syncFollowUI(); });
 el('followSetting').addEventListener('change', e=>{ setFollow(e.target.checked); syncFollowUI(); });
+
+/* ---------- 麦克风预热 ----------
+ * 真机证据：点录音后麦克风前 1.75s 全是静音（AudioRecord 硬件预热期），
+ * 用户这段开口的话永远录不到。预热：页面就绪后偷偷打开一次流并保持，
+ * 用户点录音时流已热，直接复用，消除硬件启动延迟。用户首次点击（任意按钮）
+ * 也触发一次，满足部分 WebView 需要用户手势才授权的限制。
+ */
+async function prewarmMic(){
+  if(micPrewarmStream && micPrewarmStream.getAudioTracks().some(t=>t.readyState==='live')) return micPrewarmStream;
+  if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return null;
+  try{
+    micPrewarmStream = await navigator.mediaDevices.getUserMedia({audio:true});
+    return micPrewarmStream;
+  }catch(e){ return null; }
+}
+function prewarmMicOnce(){ prewarmMic(); document.removeEventListener('pointerdown', prewarmMicOnce); }
+document.addEventListener('pointerdown', prewarmMicOnce, {passive:true});
+setTimeout(prewarmMic, 800);   // 页面加载即预热，不等用户点击
 </script>
 </body>
 </html>
