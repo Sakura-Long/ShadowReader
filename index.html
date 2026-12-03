@@ -1504,6 +1504,7 @@ function setCurrent(i){
 function playSentence(i){
   if(i<0 || i>=sentences.length) return;
   if(!audioFile){ toast('请先选择音频文件'); return; }
+  if(recAbTimer){ clearTimeout(recAbTimer); recAbTimer = null; }  // 手动播放即中断 A/B，避免录音插播
   cancelBoundary();      // 主动切句：清掉上一句的句尾定时器与循环等待
   loopPending = false;
   setCurrent(i);
@@ -1513,6 +1514,7 @@ function playSentence(i){
   el('playBtn').textContent = '❚❚';
 }
 function playPause(){
+  if(recAbTimer){ clearTimeout(recAbTimer); recAbTimer = null; }  // 手动操作即中断 A/B
   if(audio.paused){
     if(loopPending){ cancelBoundary(); loopPending = false; }   // 间隔等待中手动继续，直接重播本句
     if(currentIndex>=0 && audio.currentTime >= sentences[currentIndex].end-0.05){
@@ -1738,6 +1740,13 @@ async function toggleRecord(){
   if(!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){
     toast('当前环境不支持录音，请通过 bat 用 localhost 打开'); return;
   }
+  // 录音前必须停掉原音频和 A/B 定时器：否则麦克风会录进扬声器里的原句，
+  // 且上一轮 A/B 的切换定时器会在录音中途突然播放，造成"录音前半段听不见"。
+  stopAB();
+  audio.pause();
+  cancelBoundary();
+  loopPending = false;
+  el('playBtn').textContent = '▶';
   try{
     recStream = await navigator.mediaDevices.getUserMedia({audio:true});
   }catch(err){
@@ -1779,12 +1788,21 @@ async function toggleRecord(){
 el('recBtn').addEventListener('click', toggleRecord);
 
 // 回放始终复用同一个 <audio> 元素，并把失败原因显示出来，杜绝"点了没反应"
+// 关键：给同一个 <audio> 重复赋相同 src 时浏览器不会重置 currentTime，
+// 必须从 0 显式 seek，否则会接着上次的播放位置继续（听起来像"前半段没录上"）。
 function playRecording(idx){
   const item = recStore[idx];
   if(!item){ toast('第 ' + (idx+1) + ' 句还没有录音，先选中该句并点「● 录音」'); return false; }
   const r = el('recAudio');
   r.pause();
-  r.src = item.url;
+  const sameSrc = (r.currentSrc || r.src) === item.url;
+  if(sameSrc){ try{ r.currentTime = 0; }catch(e){} }
+  else{
+    r.src = item.url;
+    // src 变更后元数据可能尚未就绪，直接设 currentTime 可能被忽略；loadedmetadata 再兜一次
+    const rewind = ()=>{ try{ r.currentTime = 0; }catch(e){} r.removeEventListener('loadedmetadata', rewind); };
+    r.addEventListener('loadedmetadata', rewind);
+  }
   r.playbackRate = 1;   // 回放自己的录音保持原速，便于听清差异
   r.play().catch(err=>toast('录音回放失败：' + (err && err.message ? err.message : String(err))));
   return true;
@@ -1794,17 +1812,35 @@ el('myBtn').addEventListener('click', ()=>{
   if(idx<0){ toast('请先点一句，再点「我的」回放该句录音'); return; }
   playRecording(idx);
 });
+let abOriginalLoop = false;   // A/B 前的循环状态，播完恢复
+function stopAB(){
+  clearTimeout(recAbTimer); recAbTimer = null;
+  cancelBoundary(); loopPending = false;
+  el('recAudio').pause();
+}
 el('abBtn').addEventListener('click', ()=>{
   const idx = recIndexForTarget();
   if(idx<0){ toast('请先点一句，再点「A/B 对比」'); return; }
   if(!recStore[idx]){ toast('第 ' + (idx+1) + ' 句还没有录音，先录这一句再做 A/B 对比'); return; }
-  clearTimeout(recAbTimer);
-  el('recAudio').pause();
+  stopAB();
   const s = sentences[idx];
+  // A/B 期间必须临时关掉单句循环：loopResumeTimer 会在 gap 后重新 audio.play()，
+  // 若不关，B 段（我的录音）播放时原音频会被再次拉起，听上去就是"原音频无限循环"。
+  abOriginalLoop = el('loop').checked;
+  setLoop(false);
   playSentence(idx);   // 复用统一的播放入口，避免状态不一致
-  const durMs = Math.max(300, (s.end - s.start)*1000 + 250);
+  const rate = parseFloat(el('rate').value) || 1;
+  // 与循环边界用同一套提前量：按倍速折算，句尾前 40ms 切换。
+  // 旧写法固定 +250ms 且不除倍速，1.5x 时会晚 1.39 秒才切，原音频会读到下一句。
+  const durMs = Math.max(300, (s.end - s.start)*1000/rate - 40);
   recAbTimer = setTimeout(()=>{
-    audio.pause();
+    recAbTimer = null;
+    cancelBoundary();          // seeked/timeupdate 可能重排定时器，切换前再清一次
+    loopPending = false;
+    audio.pause();             // B 段开始前，原音频必须真正停止
+    audio.currentTime = s.end; // 停在本句句尾，不越界到下一句
+    el('playBtn').textContent = '▶';
+    if(abOriginalLoop) setLoop(true);
     playRecording(idx);
   }, durMs);
 });
