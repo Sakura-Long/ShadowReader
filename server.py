@@ -192,6 +192,27 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self._json({'error': '保存设置失败: %s' % e}, 400)
             return self._json({'ok': True})
+        if u.path == '/api/asr':
+            # 代理到本机 SenseVoice 服务；音频已由前端重采样为 16k 单声道 WAV。
+            # 模型与 Python 环境留在 E:\AI-Voice，不进本仓库。
+            try:
+                import urllib.request, urllib.error
+                obj = json.loads(self._body().decode('utf-8'))
+                raw = base64.b64decode(obj.get('wavBase64') or '')
+                if not raw:
+                    return self._json({'error': '空音频'}, 400)
+                req = urllib.request.Request(
+                    'http://127.0.0.1:8001/asr?rate=16000', data=raw,
+                    method='POST', headers={'Content-Type': 'application/octet-stream'})
+                try:
+                    with urllib.request.urlopen(req, timeout=180) as resp:
+                        result = json.loads(resp.read().decode('utf-8'))
+                except (urllib.error.URLError, TimeoutError, OSError) as e:
+                    return self._json({
+                        'error': '本机 ASR 服务未就绪（%s）。请先双击 06_XiaoZhiVoice/5-启动ASR服务.bat，等黑框显示「SenseVoice 就绪」后重试。' % e}, 503)
+                return self._json({'ok': True, 'text': str(result.get('text') or '')})
+            except Exception as e:
+                return self._json({'error': '识别失败: %s' % e}, 500)
         if u.path != '/api/save':
             return self._json({'error': 'Not Found'}, 404)
         try:
