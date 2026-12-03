@@ -112,13 +112,14 @@ function main() {
 
   console.log('\n=== B. 真实源码行为断言（修复前应为红）===');
 
-  // B1：回放在 Android WebView 上不能依赖 currentTime=0（实测不可靠），
-  //      必须每次新建 blob URL，让浏览器按全新媒体加载、必然从 0 开始。
+  // B1：回放每次新建 blob URL，保证 play() 从 0 开始（跨端稳健兜底，不依赖 seek）。
+  // 注：早期以为这是「少前面几秒」的修复，真实录音+ASR 证明根因在录制端
+  // （麦克风预热期静音，见 trimLeadingSilence）；此处保留仅为稳健性约束。
   const playSrc = extractFunction(HTML, 'function playRecording(idx)');
   check(/URL\.createObjectURL\(item\.blob\)/.test(playSrc),
-        '回放必须为每次播放新建 blob URL（平台无关地从 0 开始）');
+        '回放必须为每次播放新建 blob URL（跨端稳健地从 0 开始）');
   check(!/currentTime\s*=\s*0/.test(playSrc),
-        '回放不得依赖 currentTime=0（WebView 实测不可靠）');
+        '回放不得依赖 currentTime=0（不依赖平台相关的 seek 行为）');
   const onstopBody = extractFunction(HTML, 'async function toggleRecord()');
   check(!/r\.src\s*=\s*recStore\[recTarget\]\.url/.test(onstopBody),
         '录音结束时不得预置 recAudio.src（避免 WebView 竞态）');

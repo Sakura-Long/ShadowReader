@@ -1899,10 +1899,10 @@ async function toggleRecord(){
 }
 el('recBtn').addEventListener('click', toggleRecord);
 
-// 回放复用同一个 <audio> 元素，但每次都换一个全新的 blob URL。
-// 不能依赖「重复赋相同 src 后再 currentTime=0」：Android WebView 对 blob URL 的
-// currentSrc/currentTime 处理与桌面 Chrome 不同，实测会出现从中间开始播（少了前面几秒）。
-// 新建 URL 会让浏览器按全新媒体加载，play() 必然从 0 开始，平台无关。
+// 回放复用同一个 <audio> 元素，但每次都换一个全新的 blob URL，确保 play() 从 0 开始。
+// 说明：早期把「回放少前面几秒」归咎于 WebView 的 blob seek（currentTime=0 不可靠），
+// 用真实录音+ASR 验证后已推翻——真正根因在录制端（麦克风预热期静音），见 trimLeadingSilence。
+// 这里保留「新建 URL」只作为跨端稳健兜底（不依赖任何 seek 行为），并非该 bug 的修复手段。
 let recAudioTempUrl = null;
 function playRecording(idx){
   const item = recStore[idx];
