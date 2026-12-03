@@ -860,10 +860,15 @@ el('alignBtn').addEventListener('click', async ()=>{
     }
 
     const margin = 0.2;
-    // 候选停顿中心（按时间顺序，去掉开头/结尾过近的）
-    const centers = segs.map(g=>(g.s+g.e)/2*cr.frame/cr.sr)
-                        .filter(t=>t>margin && t<buf.duration-margin)
-                        .sort((a,b)=>a-b);
+    // 候选停顿段：保留起止时刻。边界不能只取停顿中心——中心到下一句起音可能只剩 0.15s，
+    // 任何调度延迟都会把下一句开头读进来。正确做法是前句止于静音起点、后句始于人声恢复点。
+    const pauses = segs.map(g=>({
+      start:  g.s*cr.frame/cr.sr,
+      end:    g.e*cr.frame/cr.sr,
+      center: (g.s+g.e)/2*cr.frame/cr.sr
+    })).filter(g=>g.start>margin && g.end<buf.duration-margin)
+      .sort((a,b)=>a.center-b.center);
+    const centers = pauses.map(g=>g.center);   // DP 仍用中心代表停顿位置
     const N = sentences.length, M = centers.length;
 
     // 句子权重：用"发音字符数"（去标点空格）估计每句应占时长，比均分准确
@@ -873,7 +878,7 @@ el('alignBtn').addEventListener('click', async ()=>{
     const cums = [0];
     exp.forEach(e=>cums.push(cums[cums.length-1]+e));     // cums[i] = 第 i 句结束的期望时刻
 
-    const bounds = [];
+    let startBounds = null, endBounds = null;
     let alignNote = '';
     if(M >= N-1 && N >= 2){
       // ===== 序列对齐（维特比 DP）：按句子顺序，从停顿序列里为每个边界选最优停顿 =====
@@ -904,29 +909,38 @@ el('alignBtn').addEventListener('click', async ()=>{
         if(cost<best){ best=cost; bj=j; }
       }
       if(bj>=0){
-        const list=[];
+        const picks=[];
         let j=bj;
-        for(let s=N-1;s>1;s--){ list.push(centers[j]); j=pv[s][j]; if(j<0) break; }
-        if(j>=0) list.push(centers[j]);      // 第 1 句的结束边界
-        list.sort((a,b)=>a-b);
-        // 去重（过近的合并）
-        const uniq=[];
-        for(const t of list){ if(!uniq.length || t-uniq[uniq.length-1]>0.12) uniq.push(t); }
-        if(uniq.length===N-1){
-          bounds.push(0, ...uniq, buf.duration);
-          alignNote = '已按句子顺序做序列对齐（' + N + ' 句 / ' + M + ' 处停顿）；';
+        for(let s=N-1;s>1;s--){ picks.push(j); j=pv[s][j]; if(j<0) break; }
+        if(j>=0) picks.push(j);      // 第 1 句的结束边界
+        picks.sort((a,b)=>a-b);
+        // 相邻停顿过近时合并，取较晚的那一段，避免边界挤在一起
+        const chosen=[];
+        for(const k of picks){
+          if(chosen.length && centers[k]-centers[chosen[chosen.length-1]]<=0.12)
+            chosen[chosen.length-1]=k;
+          else chosen.push(k);
+        }
+        if(chosen.length===N-1){
+          startBounds=[0]; endBounds=[];
+          for(let i=0;i<N-1;i++){
+            const p=pauses[chosen[i]];
+            endBounds.push(p.start);    // 前句人声结束（静音开始）
+            startBounds.push(p.end);    // 后句人声开始（静音结束）
+          }
+          endBounds.push(buf.duration);
+          alignNote = '已按句子顺序做序列对齐（' + N + ' 句 / ' + M + ' 处停顿，边界贴合人声）；';
         }
       }
     }
-    if(bounds.length < N+1){
-      // 停顿数不足或 DP 失败：退化为文本长度比例切分
-      bounds.length=0;
-      bounds.push(0);
-      for(let i=1;i<N;i++) bounds.push(cums[i]);
-      bounds.push(buf.duration);
+    if(!startBounds || startBounds.length!==N || endBounds.length!==N){
+      // 停顿数不足或 DP 失败：退化为文本长度比例切分（此时共用同一切点）
+      startBounds=[0]; endBounds=[];
+      for(let i=1;i<N;i++){ startBounds.push(cums[i]); endBounds.push(cums[i]); }
+      endBounds.push(buf.duration);
       alignNote = '停顿不足（' + M + ' 处 < ' + (N-1) + ' 个边界），已按文本长度比例对齐；';
     }
-    sentences.forEach((s,i)=>{ s.start = bounds[i]; s.end = bounds[i+1]; });
+    sentences.forEach((s,i)=>{ s.start = startBounds[i]; s.end = endBounds[i]; });
     renderSentences();
     toast(alignNote + '阈值 ' + threshold.toFixed(4) +
           '（底噪 ' + noise.toFixed(4) + ' / 峰值 ' + peak.toFixed(4) +
