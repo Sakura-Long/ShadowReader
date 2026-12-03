@@ -39,11 +39,15 @@ _make_bat.py
 # 端到端录音测试的可再生产物（脚本会自行生成/清理）
 tools/_cdp-profile-record/
 tools/_cdp-profile-realtrim/
+tools/_cdp-profile-headsilence/
+tools/_cdp-profile-restart/
 tools/e2e-recorded.webm
 tools/e2e-recorded.wav
 tools/fake-mic.wav
 tools/real-trimmed.wav
+tools/restart-roundtrip.wav
 tools/_rec0.b64
+方案库/e2e_restart_roundtrip/
 
 # 系统文件
 .DS_Store

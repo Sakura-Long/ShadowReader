@@ -1888,9 +1888,13 @@ async function toggleRecord(){
     if(old && old.url) URL.revokeObjectURL(old.url);
     recStore[target] = {blob:finalBlob, url:URL.createObjectURL(finalBlob)};
     renderSentences(true);   // 刷新句子上的录音标记
+    // 关键：裁剪后的录音立即落盘。否则直接听是内存版（正常），
+    // 重启服务后从磁盘读回未裁剪的旧录音，又变回"少前面几秒"。
+    const saved = await autoSaveRecordings();
     const note = trimSec>0.05 ? ('，已去掉开头 ' + trimSec.toFixed(1) + 's 静音') : '';
+    const saveNote = saved ? '，已保存' : (activePackId ? '，自动保存失败请点「保存方案」' : '，当前未关联方案请点「保存方案」');
     toast('第 ' + (target+1) + ' 句录音完成（' + (finalBlob.size/1024).toFixed(0) +
-          ' KB' + note + '）。点「我的」回放，或点「A/B 对比」');
+          ' KB' + note + saveNote + '）。点「我的」回放，或点「A/B 对比」');
   };
   rec.start();
   btn.textContent = '■ 停止';
@@ -2026,6 +2030,32 @@ async function savePack(asNew){
     toast('已保存到「方案库/」：' + name);
   }catch(err){ toast('保存失败：' + (err && err.message ? err.message : String(err))); }
   finally{ btn.disabled = false; }
+}
+// 录音完成后静默落盘：把裁剪后的录音随当前方案写入磁盘，避免"直接听正常、重启后丢失"。
+// 只有已关联方案（activePackId）才保存；未关联时安全跳过，不弹 prompt、不误建方案。
+async function autoSaveRecordings(){
+  if(!activePackId || !audioFile) return false;
+  const old = diskPacks.find(p=>String(p.id)===String(activePackId));
+  const id = activePackId;
+  const pack = {
+    id, name: old ? old.name : '未命名',
+    createdAt: old ? old.createdAt : Date.now(), updatedAt: Date.now(),
+    audioBlob: audioFile, audioName: audioFile.name, audioType: audioFile.type||'audio/mpeg',
+    text: cleanMarkdown(el('text').value),
+    sentences: sentences.map(s=>({text:s.text, start:+s.start.toFixed(3), end:+s.end.toFixed(3)})),
+    settings: {
+      thresh: el('thresh').value, minSil: el('minSil').value,
+      rate: el('rate').value, gap: el('gap').value, loop: el('loop').checked
+    }
+  };
+  try{
+    await postPack(pack);
+    await refreshPacks(id, true);
+    return true;
+  }catch(e){
+    console.warn('录音自动保存失败：', e);
+    return false;
+  }
 }
 function restoreRecordings(recs){
   // 先释放上一套方案的录音 blob URL，避免内存泄漏
