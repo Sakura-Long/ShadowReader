@@ -1,8 +1,12 @@
 """回归测试：/api/asr 代理链路。
 
-用临时假服务占用 8001 端口，验证：
-1. 桌面服务把 16k WAV 正确转发到 SenseVoice 接口并回传文本；
-2. ASR 服务未启动时返回可读的启动指引，而不是空白错误。
+用临时假服务验证：
+1. 桌面服务把 16k WAV 正确转发到 ASR 接口并回传文本；
+2. 空音频被拒绝；
+3. ASR 服务未启动时返回可读的启动指引。
+
+假服务用 8902 端口，通过 SHADOW_ASR_URL 环境变量注入，避免与真实
+SenseVoice 服务（8001）冲突——这样即使本机 ASR 正在跑也能测。
 
 用法：python tools/test-asr-proxy.py
 """
@@ -11,6 +15,7 @@ import urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FAKE_ASR_PORT = 8902
 
 
 class FakeASR(BaseHTTPRequestHandler):
@@ -54,12 +59,18 @@ def call(payload):
         return e.code, json.loads(e.read())
 
 
-def main():
-    srv = ThreadingHTTPServer(('127.0.0.1', 8001), FakeASR)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    proc = subprocess.Popen(
+def spawn_server():
+    env = dict(os.environ)
+    env['SHADOW_ASR_URL'] = 'http://127.0.0.1:%d/asr?rate=16000' % FAKE_ASR_PORT
+    return subprocess.Popen(
         [sys.executable, 'server.py', '8901', '--no-browser'], cwd=ROOT,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def main():
+    srv = ThreadingHTTPServer(('127.0.0.1', FAKE_ASR_PORT), FakeASR)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    proc = spawn_server()
     try:
         time.sleep(0.8)
         code, res = call({'wavBase64': wav_b64()})
@@ -72,13 +83,15 @@ def main():
     finally:
         proc.terminate()
         proc.wait(timeout=5)
-        srv.shutdown()
-        srv.server_close()
 
-    # 服务未启动的降级提示
+    # 服务未启动的降级提示：先关假服务，再用一个必然无监听的端口
+    srv.shutdown()
+    srv.server_close()
+    env = dict(os.environ)
+    env['SHADOW_ASR_URL'] = 'http://127.0.0.1:8903/asr?rate=16000'
     proc = subprocess.Popen(
         [sys.executable, 'server.py', '8901', '--no-browser'], cwd=ROOT,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         time.sleep(0.8)
         code, res = call({'wavBase64': wav_b64()})

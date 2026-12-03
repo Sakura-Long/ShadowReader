@@ -201,8 +201,11 @@ class Handler(BaseHTTPRequestHandler):
                 raw = base64.b64decode(obj.get('wavBase64') or '')
                 if not raw:
                     return self._json({'error': '空音频'}, 400)
+                # 默认指向本机 SenseVoice；SHADOW_ASR_URL 可覆盖，便于测试或换端口
+                asr_url = os.environ.get('SHADOW_ASR_URL',
+                                         'http://127.0.0.1:8001/asr?rate=16000')
                 req = urllib.request.Request(
-                    'http://127.0.0.1:8001/asr?rate=16000', data=raw,
+                    asr_url, data=raw,
                     method='POST', headers={'Content-Type': 'application/octet-stream'})
                 try:
                     with urllib.request.urlopen(req, timeout=180) as resp:

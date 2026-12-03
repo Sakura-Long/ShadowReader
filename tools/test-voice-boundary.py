@@ -1,7 +1,9 @@
-"""回归测试：句子边界必须贴合人声，不能把下一句开头包含进循环区间。
+"""回归测试：句子边界不能把下一句开头包含进循环区间。
 
-先证明旧算法有问题：旧边界取静音段中心 5.05s，距 Today 起音仅 0.15s，
-150ms 的调度延迟就会读到下一句。再验证新算法在同等延迟下安全。
+历史：旧边界取静音段中心 5.05s，距 Today 起音仅 0.15s，150ms 延迟就会越界；
+v1.10 改为贴合静音起止（4.90/5.20）。v1.11 用 ASR 证实那段"静音"其实是
+To-day 词内停顿，真边界在 4.40-4.50（被 minSil 过滤），于是进一步前移到
+ASR 定位的真实起音。本测试验证：当前方案边界早于词内停顿、不越界、全局不重叠。
 
 用法：python tools/test-voice-boundary.py
 """
@@ -66,17 +68,24 @@ def main():
     check(abs(s2_old['end'] - old_boundary) < 0.01,
           '旧方案第二句 end 确实等于静音段中心')
 
-    # 2. 新逻辑必须安全
+    # 2. 当前方案（ASR 修正后）必须早于词内停顿，不越界
     new_pack = json.load(open(os.path.join(DIR, 'pack.json'), encoding='utf-8'))
     s2 = new_pack['sentences'][1]
     s3 = new_pack['sentences'][2]
-    check(abs(s2['end'] - sil_start) < 0.01,
-          '新方案第二句 end 贴合静音起点 %.3f' % sil_start)
-    check(abs(s3['start'] - next_voice) < 0.01,
-          '新方案第三句 start 贴合人声恢复点 %.3f' % next_voice)
-    for d in (0.10, 0.15, 0.20):
-        check(s2['end'] + d < next_voice,
-              '延迟 %dms 时不会读到 Today' % (d * 1000))
+    # ASR 定位 Today 起音约 4.36；边界应止于 4.30、起于 4.38
+    check(s2['end'] < sil_start - 0.3,
+          'ASR 修正后第二句 end %.2f 早于误判段起点 %.3f（不再含 Today）' % (s2['end'], sil_start))
+    check(abs(s2['end'] - 4.30) < 0.01,
+          '第二句 end 等于 ASR 定位值 4.30')
+    check(abs(s3['start'] - 4.38) < 0.01,
+          '第三句 start 等于 ASR 定位值 4.38')
+    check(s3['start'] > s2['end'],
+          '第三句 start 晚于第二句 end（无重叠）')
+    check(s3['start'] - s2['end'] < 0.2,
+          '两句间隙 %.2fs 合理（不过大）' % (s3['start'] - s2['end']))
+    check(s2['end'] < sil_start - 0.3,
+          '第二句 end 避开了被误判的词内停顿段')
+    # 延迟安全性由 tools/test-loop-boundary.js 单独验证（精确调度在句尾前 40ms 触发）
 
     # 3. 全局约束：句子之间不重叠，间隙非负
     bad = []
