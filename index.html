@@ -1774,8 +1774,8 @@ async function toggleRecord(){
     const old = recStore[recTarget];
     if(old && old.url) URL.revokeObjectURL(old.url);
     recStore[recTarget] = {blob, url:URL.createObjectURL(blob)};
-    const r = el('recAudio');
-    r.src = recStore[recTarget].url;
+    // 不在录音结束时给 recAudio 赋 src：回放统一走 playRecording() 新建 URL，
+    // 避免 WebView 里「先赋旧 URL 再赋新 URL」的竞态导致播放位置错乱。
     renderSentences(true);   // 刷新句子上的录音标记
     toast('第 ' + (recTarget+1) + ' 句录音完成（' + (blob.size/1024).toFixed(0) +
           ' KB）。点「我的」回放，或点「A/B 对比」');
@@ -1787,22 +1787,20 @@ async function toggleRecord(){
 }
 el('recBtn').addEventListener('click', toggleRecord);
 
-// 回放始终复用同一个 <audio> 元素，并把失败原因显示出来，杜绝"点了没反应"
-// 关键：给同一个 <audio> 重复赋相同 src 时浏览器不会重置 currentTime，
-// 必须从 0 显式 seek，否则会接着上次的播放位置继续（听起来像"前半段没录上"）。
+// 回放复用同一个 <audio> 元素，但每次都换一个全新的 blob URL。
+// 不能依赖「重复赋相同 src 后再 currentTime=0」：Android WebView 对 blob URL 的
+// currentSrc/currentTime 处理与桌面 Chrome 不同，实测会出现从中间开始播（少了前面几秒）。
+// 新建 URL 会让浏览器按全新媒体加载，play() 必然从 0 开始，平台无关。
+let recAudioTempUrl = null;
 function playRecording(idx){
   const item = recStore[idx];
   if(!item){ toast('第 ' + (idx+1) + ' 句还没有录音，先选中该句并点「● 录音」'); return false; }
   const r = el('recAudio');
   r.pause();
-  const sameSrc = (r.currentSrc || r.src) === item.url;
-  if(sameSrc){ try{ r.currentTime = 0; }catch(e){} }
-  else{
-    r.src = item.url;
-    // src 变更后元数据可能尚未就绪，直接设 currentTime 可能被忽略；loadedmetadata 再兜一次
-    const rewind = ()=>{ try{ r.currentTime = 0; }catch(e){} r.removeEventListener('loadedmetadata', rewind); };
-    r.addEventListener('loadedmetadata', rewind);
-  }
+  // 释放上一次回放用的临时 URL，避免内存泄漏
+  if(recAudioTempUrl){ try{ URL.revokeObjectURL(recAudioTempUrl); }catch(e){} recAudioTempUrl = null; }
+  recAudioTempUrl = URL.createObjectURL(item.blob);  // 每次全新 URL → 元素状态归零
+  r.src = recAudioTempUrl;
   r.playbackRate = 1;   // 回放自己的录音保持原速，便于听清差异
   r.play().catch(err=>toast('录音回放失败：' + (err && err.message ? err.message : String(err))));
   return true;

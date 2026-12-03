@@ -112,17 +112,16 @@ function main() {
 
   console.log('\n=== B. 真实源码行为断言（修复前应为红）===');
 
-  // B1：回放自己的录音必须从 0 开始
+  // B1：回放在 Android WebView 上不能依赖 currentTime=0（实测不可靠），
+  //      必须每次新建 blob URL，让浏览器按全新媒体加载、必然从 0 开始。
   const playSrc = extractFunction(HTML, 'function playRecording(idx)');
-  const runPlay = new Function('recStore', 'el', 'toast', 'idx',
-    playSrc + '\nreturn playRecording(idx);');
-  const media = new MockMedia();
-  media.src = 'blob:rec1';
-  media.currentTime = 2.1;   // 模拟上次播放停在 2.1s（正好是 engineer 附近）
-  runPlay({ 1: { url: 'blob:rec1', blob: {} } },
-          (id) => id === 'recAudio' ? media : {}, () => {}, 1);
-  check(media.currentTime === 0, '回放相同 src 的录音必须从 0 开始',
-        'currentTime=' + media.currentTime + '（前半段被跳过）');
+  check(/URL\.createObjectURL\(item\.blob\)/.test(playSrc),
+        '回放必须为每次播放新建 blob URL（平台无关地从 0 开始）');
+  check(!/currentTime\s*=\s*0/.test(playSrc),
+        '回放不得依赖 currentTime=0（WebView 实测不可靠）');
+  const onstopBody = extractFunction(HTML, 'async function toggleRecord()');
+  check(!/r\.src\s*=\s*recStore\[recTarget\]\.url/.test(onstopBody),
+        '录音结束时不得预置 recAudio.src（避免 WebView 竞态）');
 
   // B2：A/B 开始时必须清掉循环定时器，避免 loopResumeTimer 重新播放原音频
   const r1 = runAbHandler();
