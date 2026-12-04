@@ -62,7 +62,9 @@ async function main() {
       const before = sentences.map(s=>({start:s.start,end:s.end}));
       try{ await asrAlign(); }catch(e){ return {ok:false, stage:'align-threw', err:String(e)}; }
       const after = sentences.map(s=>({start:s.start,end:s.end,text:s.text}));
-      return {ok:true, before, after};
+      const s11Head = await asrRecognize(after[11].start, Math.min(waveBuf.duration, after[11].start+1.3));
+      const s10Tail = await asrRecognize(Math.max(0, after[10].end-1.2), after[10].end);
+      return {ok:true, before, after, s11Head, s10Tail};
     })()`;
     const d = await cdp.send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true, timeout: 600000 });
     const r = d.result && d.result.result && d.result.result.value;
@@ -79,6 +81,13 @@ async function main() {
     check(overlaps === 0, '句间无重叠', 'overlaps=' + overlaps);
     check(Math.abs(A[11].start - 53.3) < 0.8,
           '第十二句起点仍在 books 之后（≈53.3）', 'start=' + A[11].start);
+    // 句首词归属：If 必须留在第十二句，不能被上一句吃掉（v1.20 修复的缺陷）
+    const head = String(r.s11Head || '').toLowerCase();
+    const tail = String(r.s10Tail || '').toLowerCase();
+    console.log('  索引11 起音窗口: ' + JSON.stringify(r.s11Head));
+    console.log('  索引10 尾部窗口: ' + JSON.stringify(r.s10Tail));
+    check(/\bif\b/.test(head), '第十二句起音窗口含句首词 "if"', 'head=' + head);
+    check(!/\bif\b/.test(tail), '第十一句尾部窗口不含 "if"', 'tail=' + tail);
 
     // 打印变化，便于人工核对
     let changed = 0;

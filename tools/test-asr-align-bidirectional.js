@@ -1,15 +1,15 @@
 /**
- * ASR 双向对齐回归测试（真实音频 + 真实 server.py + 真实 ASR）。
+ * ASR 对齐「后移场景」回归测试（真实音频 + 真实 server.py + 真实 ASR）。
  *
- * 用户反馈：第十二句 "If my pronunciation sounds weird, ..." 起点 50.80 混入了
- * 上一句尾音 "books and real hobbies"；点「ASR 精确对齐」无效。
- * 根因：旧 asrAlign 只处理「起音早于 RMS 边界」（前移），对「起点太早、混入上一句」
- * （需要后移）完全无能为力。
+ * 背景：用户旧数据里第十二句 `If my pronunciation sounds weird, ...` 起点为 50.80，
+ * 混入了上一句尾音 "books and real hobbies"，点「ASR 精确对齐」无效。
  *
- * 本测试在真实页面里：
- *   A. 用旧算法（仅前移）跑边界 11，断言它「修不动」——复现用户遇到的无效现象；
- *   B. 用新 asrFindOnset 跑同一边界，断言定位到约 53.3s（books 之后、If 之前）；
- *   C. 断言新定位窗口的 ASR 文本以 "pronunciation" 或 "if" 开头，不含 "books"。
+ * 本测试把时间轴强制还原成旧坏数据（索引11.start=50.80、索引10.end=53.04），
+ * 跑真实 asrAlign()，断言：
+ *   A. 起点被修正回 If 起音附近（53.30±0.12）；
+ *   B. 起音窗口 ASR 不含 "books"（上一句尾音已剥离）；
+ *   C. 起音窗口 ASR 含 "if"（句首词完整保留）；
+ *   D. 索引10 终点不越过 If 起音，且其尾部窗口含 "hobbies"（说明 books 归回上一句）。
  *
  * 运行：node tools/test-asr-align-bidirectional.js
  */
@@ -22,6 +22,7 @@ const ROOT = path.dirname(__dirname);
 const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const PORT = 8917, CDP_PORT = 9347;
 const PACK_ID = 'pmx3fizaja16h';
+const IF_ONSET = 53.32;      // 实测 If 起音
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let pass = 0, fail = 0;
 function check(c, n, d) { if (c) { pass++; console.log('  PASS  ' + n); } else { fail++; console.log('  FAIL  ' + n + (d ? ' | ' + d : '')); } }
@@ -59,61 +60,50 @@ async function main() {
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${PORT}/index.html` });
     await sleep(2500);
 
-    // 载入真实方案（含真实音频与句子），等待波形就绪
+    // 载入方案，并把索引11 还原成旧坏数据（起点 50.80，混入 books and real hobbies）
     const setupExpr = `(async()=>{
       el('projSel').innerHTML = '<option value="${PACK_ID}">第一期</option>';
       el('projSel').value = ${JSON.stringify(PACK_ID)};
       await loadPack();
-      // 等 waveBuf 就绪（解码音频是异步的）
-      for(let i=0;i<60 && !waveBuf;i++){ await new Promise(r=>setTimeout(r,200)); }
-      return {ok:!!waveBuf, dur: waveBuf?waveBuf.duration:0,
-              s11: sentences[11] ? {start:sentences[11].start,end:sentences[11].end,text:sentences[11].text} : null};
+      for(let i=0;i<80 && !waveBuf;i++){ await new Promise(r=>setTimeout(r,200)); }
+      sentences[11].start = 50.80;
+      sentences[10].end   = 53.04;
+      const beforeProbe = await asrRecognize(50.80, 52.20);
+      return {ok:!!waveBuf, dur: waveBuf?waveBuf.duration:0, beforeProbe};
     })()`;
     const d0 = await cdp.send('Runtime.evaluate', { expression: setupExpr, awaitPromise: true, returnByValue: true });
     const r0 = d0.result && d0.result.result && d0.result.result.value;
     if (!r0 || !r0.ok) { console.log('载入失败：' + JSON.stringify(r0 || d0.result)); check(false, '载入真实方案'); return; }
-    console.log(`载入完成：时长 ${r0.dur.toFixed(2)}s，索引11 起点 ${r0.s11 && r0.s11.start}`);
+    console.log('旧坏数据起点 50.80 的窗口 ASR: ' + JSON.stringify(r0.beforeProbe));
+    check(/books|hobbies/i.test(String(r0.beforeProbe || '')), '已构造出「起点混入上一句尾音」的坏数据',
+          'probe=' + r0.beforeProbe);
 
-    // A. 旧算法（仅前移）：在 [50.8-1.8, 50.8+0.3] 找锚词，命中即前移
-    const oldExpr = `(async()=>{
-      const rmsStart = 50.80;               // 用户实测的旧起点
-      const anchor = asrFirstAnchor('If my pronunciation sounds weird, please roast me in the comments.');
-      const WIN=0.4, STEP=0.08, SHIFT_MIN=0.15, BACK=1.8, FWD=0.3;
-      const lo = Math.max(0, rmsStart-BACK), hi = Math.min(waveBuf.duration-WIN, rmsStart+FWD);
-      let found=null;
-      for(let t=lo;t<=hi;t+=STEP){
-        const txt = await asrRecognize(t, t+WIN);
-        if(asrNormWords(txt).indexOf(anchor)>=0){ found=t; break; }
-      }
-      const shift = rmsStart - (found===null?rmsStart:found);
-      let newStart = rmsStart;
-      if(found!==null && shift>=SHIFT_MIN && shift<=BACK) newStart = found+0.02;
-      return {anchor, found, shift, newStart, moved: Math.abs(newStart-rmsStart)>0.01};
+    const runExpr = `(async()=>{
+      await asrAlign();
+      return {
+        s10: {s:sentences[10].start, e:sentences[10].end},
+        s11: {s:sentences[11].start, e:sentences[11].end},
+        s11Head: await asrRecognize(sentences[11].start, Math.min(waveBuf.duration, sentences[11].start+1.3)),
+        s10Tail: await asrRecognize(Math.max(0, sentences[10].end-1.2), sentences[10].end)
+      };
     })()`;
-    const d1 = await cdp.send('Runtime.evaluate', { expression: oldExpr, awaitPromise: true, returnByValue: true });
+    const d1 = await cdp.send('Runtime.evaluate', { expression: runExpr, awaitPromise: true, returnByValue: true });
     const r1 = d1.result && d1.result.result && d1.result.result.value;
-    console.log('旧算法结果：' + JSON.stringify(r1));
-    check(r1 && r1.moved === false, '旧算法（仅前移）无法修正起点混入上一句（复现用户无效现象）',
-          'newStart=' + (r1 && r1.newStart));
+    if (!r1) { console.log('对齐执行失败：' + JSON.stringify(d1.result)); check(false, '执行 asrAlign'); return; }
+    console.log('对齐后 10=' + r1.s10.s.toFixed(2) + '-' + r1.s10.e.toFixed(2) +
+                '  11=' + r1.s11.s.toFixed(2) + '-' + r1.s11.e.toFixed(2));
+    console.log('索引11 起音窗口 ASR: ' + JSON.stringify(r1.s11Head));
+    console.log('索引10 尾部窗口 ASR: ' + JSON.stringify(r1.s10Tail));
 
-    // B. 新算法：双向定位
-    const newExpr = `(async()=>{
-      const anchor = asrFirstAnchor('If my pronunciation sounds weird, please roast me in the comments.');
-      const lo = 50.0, hi = Math.min(waveBuf.duration-0.75, 56.0);
-      const found = await asrFindOnset(anchor, lo, hi, 0.14, 0.05, 0.75);
-      let headTxt = '';
-      if(found!==null) headTxt = await asrRecognize(found, Math.min(waveBuf.duration, found+1.2));
-      return {anchor, found, headTxt};
-    })()`;
-    const d2 = await cdp.send('Runtime.evaluate', { expression: newExpr, awaitPromise: true, returnByValue: true });
-    const r2 = d2.result && d2.result.result && d2.result.result.value;
-    console.log('新算法结果：' + JSON.stringify(r2));
-    check(r2 && r2.found !== null, '新算法找到第十二句真实起音');
-    check(r2 && r2.found !== null && Math.abs(r2.found - 53.3) < 0.6,
-          '定位到约 53.3s（books and real hobbies 之后）', 'found=' + (r2 && r2.found));
-    const norm = (r2 && r2.headTxt || '').toLowerCase();
-    check(!norm.includes('books'), '起音窗口不再包含 "books"（无上一句尾音）', 'head=' + norm);
-    check(/\b(if|my|pronunciation)\b/.test(norm), '起音窗口以本句开头词进入', 'head=' + norm);
+    check(Math.abs(r1.s11.s - IF_ONSET) < 0.12,
+          '起点被修正回 If 起音附近（53.32±0.12）', 'start=' + r1.s11.s.toFixed(2));
+    const head = String(r1.s11Head || '').toLowerCase();
+    check(!/books|hobbies/.test(head), '起音窗口不再含上一句尾音 books/hobbies', 'head=' + head);
+    check(/\bif\b/.test(head), '起音窗口含句首词 "if"', 'head=' + head);
+    check(r1.s10.e <= IF_ONSET + 0.02, '索引10 终点不越过 If 起音', 'end=' + r1.s10.e.toFixed(2));
+    const tail = String(r1.s10Tail || '').toLowerCase();
+    check(/hobbies/.test(tail), '索引10 尾部保留 "hobbies"（books 归回上一句）', 'tail=' + tail);
+    check(r1.s11.s > r1.s10.e - 0.02, '两句不重叠', `${r1.s10.e.toFixed(2)} vs ${r1.s11.s.toFixed(2)}`);
   } finally {
     if (cdp) cdp.close();
     chrome.kill('SIGKILL'); srv.kill('SIGKILL'); await sleep(300);

@@ -44,6 +44,8 @@ tools/_cdp-profile-restart/
 tools/_cdp-profile-historical/
 tools/_cdp-profile-asralign/
 tools/_cdp-profile-asrfull/
+tools/_cdp-profile-headword/
+tools/_cdp-profile-audit/
 tools/_tmp_probe/
 tools/_append_pitfalls.py
 tools/e2e-recorded.webm

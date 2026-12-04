@@ -1129,15 +1129,35 @@ function asrNormWords(s){
   return String(s||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(Boolean);
 }
 const ASR_SKIP = new Set(['the','and','for','was','had','you','im','ive','its','our','out','got','not']);
-function asrFirstAnchor(text){
-  // 取后句首个有辨识度的实词（跳过 I/m/a/the 等虚词与过短词）
-  for(const w of asrNormWords(text)){
-    if(w.length>=3 && !ASR_SKIP.has(w)) return w;
+// 句首词序列：**保留** if/my/a/to 等虚词，因为边界必须落在句首词之前，
+// 只按"首个实词"定位会把句首虚词（如 If my）留给上一句（v1.19 的真实缺陷）。
+function asrHeadWords(text, n){
+  return asrNormWords(text).slice(0, n || 4);
+}
+// 上一句末尾实词：用于排除"窗口起点还在上一句里"的情形
+function asrTailWords(text, n){
+  const l = asrMeaningfulList(text);
+  return l.slice(-(n || 2));
+}
+function asrWordEq(a,b){ return a===b || asrWordClose(a,b); }
+// 窗口文本是否「从本句句首词序列开始」，且不含上一句尾词。
+// 只认窗口开头（k 必须为 0）：允许锚词出现在窗口第 2 位，就会把 "hobbies. If"
+// 这种仍带上一句残音的窗口误判为本句起点。
+function asrStartsHead(txt, hw, tailWords){
+  const ws = asrNormWords(txt);
+  if(!ws.length) return false;
+  if((tailWords||[]).some(w=>ws.some(x=>x===w))) return false;
+  for(let len=Math.min(3,hw.length); len>=1; len--){
+    if(len===1 && hw[0].length<=2) continue;  // 单字短词（i/a/to）不足以作判据
+    if(ws.length<len) continue;
+    let ok=true;
+    for(let j=0;j<len;j++){ if(!asrWordEq(ws[j],hw[j])){ ok=false; break; } }
+    if(ok) return true;
   }
-  return null;
+  return false;
 }
 function asrMeaningfulList(text){
-  // 与 asrFirstAnchor 同一套过滤规则，返回有辨识度的实词序列
+  // 与 ASR_SKIP 同一套过滤规则，返回有辨识度的实词序列
   return asrNormWords(text).filter(w=>w.length>=3 && !ASR_SKIP.has(w));
 }
 async function asrRecognize(t0,t1){
@@ -1196,27 +1216,32 @@ function asrWordClose(a,b){
   edits += (a.length-i)+(b.length-j);
   return edits<=1;
 }
-// 窗口首个实词是否就是本句锚词（说明窗口起点≈该词起音）
-function asrStartsWithAnchor(txt, anchor){
-  const ws = asrMeaningfulList(txt);
-  if(!ws.length) return false;
-  return asrWordClose(ws[0], anchor) || (ws.length>1 && asrWordClose(ws[1], anchor));
-}
-// 在 [lo,hi] 内找锚词真实起音：粗扫定位 + 细扫收敛，返回最早满足的 t
-async function asrFindOnset(anchor, lo, hi, CSTEP, FSTEP, WIN){
-  let coarse=null;
+// 短窗正向扫描：找最早一个「窗口从本句句首开始」的时刻。
+// 短窗（0.45s）是关键——窗口越长，窗口起点可以越早而不失真，定位就越偏早。
+async function asrFindHeadOnset(hw, tailWords, lo, hi, CSTEP, WIN){
   for(let t=lo; t<=hi; t+=CSTEP){
     const txt = await asrRecognize(t, Math.min(waveBuf.duration, t+WIN));
-    if(asrStartsWithAnchor(txt, anchor)){ coarse=t; break; }
+    if(asrStartsHead(txt, hw, tailWords)) return t;
   }
-  if(coarse===null) return null;
-  // 细扫：从 coarse-CSTEP 起找更早的起音
-  let best=coarse;
-  for(let t=Math.max(lo, coarse-CSTEP); t<coarse; t+=FSTEP){
-    const txt = await asrRecognize(t, Math.min(waveBuf.duration, t+WIN));
-    if(asrStartsWithAnchor(txt, anchor)){ best=t; break; }
-  }
-  return best;
+  return null;
+}
+// 能量收敛：ASR 只能把边界定位到「句首词所在短窗内」（误差可达 0.4s），
+// 再用 20ms 窗 RMS 找该区间第一个有声点，把边界精确到 10ms 量级。
+// 阈值按局部峰值自适应，避免把底噪当语音起音。
+function firstVoicedAt(lo, hi){
+  const sr = waveBuf.sampleRate, data = waveBuf.getChannelData(0);
+  const W = Math.max(1, Math.round(sr*0.02));
+  const step = Math.max(1, Math.round(sr*0.01));
+  const loI = Math.max(0, Math.floor(lo*sr));
+  const hiI = Math.min(data.length-W, Math.floor(hi*sr));
+  if(hiI <= loI) return null;
+  const rmsAt = i => { let s=0; for(let k=0;k<W;k++){ const v=data[i+k]; s+=v*v; } return Math.sqrt(s/W); };
+  let peak = 0;
+  for(let i=loI;i<=hiI;i+=step){ const r=rmsAt(i); if(r>peak) peak=r; }
+  if(peak < 0.01) return null;
+  const thr = Math.max(0.015, peak*0.22);
+  for(let i=loI;i<=hiI;i+=step){ if(rmsAt(i)>thr) return i/sr; }
+  return null;
 }
 async function asrAlign(){
   if(!audioFile || !waveBuf){ toast('请先选择音频并等待波形就绪'); return; }
@@ -1226,32 +1251,40 @@ async function asrAlign(){
   const started = performance.now();
   try{
     const dur=waveBuf.duration, N=sentences.length;
-    // 双向搜索：既可能起音早于 RMS 边界（前移），也可能晚于（后移，
-    // 即本句开头混入了上一句尾音，如第十二句混进 "books and real hobbies"）。
-    const CSTEP=0.14, FSTEP=0.05, WIN=0.75, PAD=0.04;
-    const BACK=1.6, FWD=2.6, MIN_SHIFT=0.12;
-    let changed=0, checked=0;
+    // 判据分两层：
+    //  1) 句首词序列（含 if/my/a 等虚词）判定窗口是否「从本句开头开始」——决定词归属；
+    //  2) 20ms 窗 RMS 收敛——决定精确到 10ms 的边界。
+    // 旧版只按「首个实词」定位，会把句首虚词切给上一句。
+    const CSTEP=0.12, WIN=0.45, PAD=0.04, HEAD_PAD=0.10;
+    const BACK=1.8, FWD=2.8, MIN_SHIFT=0.10, PROBE=1.3;
+    let changed=0, checked=0, kept=0;
     for(let i=1;i<N;i++){
-      const anchor = asrFirstAnchor(sentences[i].text);
-      if(!anchor) continue;
+      const hw = asrHeadWords(sentences[i].text, 4);
+      if(!hw.length) continue;
+      const tailWords = asrTailWords(sentences[i-1].text, 2);
       const rmsStart = sentences[i].start;
       const lo = Math.max(0, sentences[i-1].start + 0.15, rmsStart-BACK);
       const hi = Math.min(dur-WIN, Math.max(rmsStart+FWD, sentences[i].end));
       if(hi<=lo) continue;
       toast('ASR 校验边界 ' + i + '/' + (N-1) + ' …');
-      const found = await asrFindOnset(anchor, lo, hi, CSTEP, FSTEP, WIN);
+      // 快速路径：当前边界已从本句句首开始就保持不动（避免把本来正确的边界改坏）
+      const probe = await asrRecognize(rmsStart, Math.min(dur, rmsStart+PROBE));
       checked++;
-      if(found===null) continue;
-      if(Math.abs(found - rmsStart) < MIN_SHIFT) continue;
-      // 交叉验证：候选点必须落在本句合法区间内，避免把边界推到别的句子
-      if(found <= sentences[i-1].start + 0.1 || found >= sentences[i].end) continue;
-      sentences[i-1].end = Math.max(sentences[i-1].start+0.1, found - PAD);
-      sentences[i].start = found + PAD;
+      if(asrStartsHead(probe, hw, tailWords)){ kept++; continue; }
+      const t0 = await asrFindHeadOnset(hw, tailWords, lo, hi, CSTEP, WIN);
+      if(t0===null) continue;
+      const voiced = firstVoicedAt(t0, Math.min(dur, t0+WIN));
+      const onset = (voiced===null) ? t0 : voiced;
+      if(Math.abs(onset - rmsStart) < MIN_SHIFT) continue;
+      // 合法性：不得推到上一句起点附近，也不得越过本句终点
+      if(onset <= sentences[i-1].start + 0.1 || onset >= sentences[i].end) continue;
+      sentences[i-1].end = Math.max(sentences[i-1].start+0.1, onset - HEAD_PAD);
+      sentences[i].start = Math.max(0, onset - PAD);
       changed++;
     }
     renderSentences();
-    toast('ASR 对齐完成：校验 ' + checked + ' 个边界，修正 ' + changed +
-          ' 处，用时 ' + ((performance.now()-started)/1000).toFixed(1) +
+    toast('ASR 对齐完成：校验 ' + checked + ' 个边界（' + kept + ' 处原本正确保持不动），修正 ' +
+          changed + ' 处，用时 ' + ((performance.now()-started)/1000).toFixed(1) +
           's。请试听确认，可拖动波形微调。');
   }catch(err){
     toast('ASR 对齐失败：' + (err && err.message ? err.message : String(err)) +
