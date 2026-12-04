@@ -1128,13 +1128,17 @@ el('alignBtn').addEventListener('click', async ()=>{
 function asrNormWords(s){
   return String(s||'').toLowerCase().replace(/[^a-z0-9 ]/g,' ').split(/\s+/).filter(Boolean);
 }
+const ASR_SKIP = new Set(['the','and','for','was','had','you','im','ive','its','our','out','got','not']);
 function asrFirstAnchor(text){
   // 取后句首个有辨识度的实词（跳过 I/m/a/the 等虚词与过短词）
-  const skip = new Set(['the','and','for','was','had','you','im','ive','its','our','out','got','not']);
   for(const w of asrNormWords(text)){
-    if(w.length>=3 && !skip.has(w)) return w;
+    if(w.length>=3 && !ASR_SKIP.has(w)) return w;
   }
   return null;
+}
+function asrMeaningfulList(text){
+  // 与 asrFirstAnchor 同一套过滤规则，返回有辨识度的实词序列
+  return asrNormWords(text).filter(w=>w.length>=3 && !ASR_SKIP.has(w));
 }
 async function asrRecognize(t0,t1){
   const resp = await fetch('/api/asr',{
@@ -1145,6 +1149,75 @@ async function asrRecognize(t0,t1){
   if(!resp.ok || data.error) throw new Error(data.error || ('HTTP '+resp.status));
   return String(data.text||'');
 }
+// 对一段录音 blob 做 ASR（用于录音完整性检测，不依赖 waveBuf）
+async function asrRecognizeBlob(blob){
+  const buf = new Uint8Array(await blob.arrayBuffer());
+  let bin=''; const CH=0x8000;
+  for(let i=0;i<buf.length;i+=CH) bin += String.fromCharCode.apply(null, buf.subarray(i,i+CH));
+  const resp = await fetch('/api/asr',{
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ wavBase64: btoa(bin) })
+  });
+  const data = await resp.json().catch(()=>({}));
+  if(!resp.ok || data.error) throw new Error(data.error || ('HTTP '+resp.status));
+  return String(data.text||'');
+}
+// 录音完整性检测：对比"本句文稿"与"录音识别文本"，判断开头是否缺词。
+// 典型场景：麦克风预热期把前半句丢掉了（如 rec_1 只录到 "my English isn't great"），
+// 这种物理缺失任何裁剪都补不回，必须提示用户重录，而不是让他以为回放有 bug。
+function asrCoverage(sentenceText, recogText){
+  const want = asrMeaningfulList(sentenceText);
+  const got  = asrNormWords(recogText);
+  if(!want.length) return {coverage:1, missingHead:[], enough:true};
+  const hit = w => got.some(x=>asrWordClose(x,w));
+  // 前 3 个实词里缺了就算"开头没录全"
+  const headN = Math.min(3, want.length);
+  const missingHead = want.slice(0,headN).filter(w=>!hit(w));
+  const covered = want.filter(hit).length;
+  const coverage = covered / want.length;
+  return {coverage, missingHead, enough: missingHead.length===0 && coverage>=0.5};
+}
+// 词形近似：容忍 ASR 拼写差异（如 pronunciation / pronounciation，编辑距离 1）
+function asrWordClose(a,b){
+  if(!a||!b) return false;
+  if(a===b) return true;
+  const n=Math.min(a.length,b.length);
+  if(n<5) return false;
+  if(Math.abs(a.length-b.length)>1) return false;
+  // 编辑距离 <=1
+  let i=0,j=0,edits=0;
+  while(i<a.length&&j<b.length){
+    if(a[i]===b[j]){i++;j++;continue;}
+    if(++edits>1) return false;
+    if(a.length>b.length) i++;
+    else if(b.length>a.length) j++;
+    else {i++;j++;}
+  }
+  edits += (a.length-i)+(b.length-j);
+  return edits<=1;
+}
+// 窗口首个实词是否就是本句锚词（说明窗口起点≈该词起音）
+function asrStartsWithAnchor(txt, anchor){
+  const ws = asrMeaningfulList(txt);
+  if(!ws.length) return false;
+  return asrWordClose(ws[0], anchor) || (ws.length>1 && asrWordClose(ws[1], anchor));
+}
+// 在 [lo,hi] 内找锚词真实起音：粗扫定位 + 细扫收敛，返回最早满足的 t
+async function asrFindOnset(anchor, lo, hi, CSTEP, FSTEP, WIN){
+  let coarse=null;
+  for(let t=lo; t<=hi; t+=CSTEP){
+    const txt = await asrRecognize(t, Math.min(waveBuf.duration, t+WIN));
+    if(asrStartsWithAnchor(txt, anchor)){ coarse=t; break; }
+  }
+  if(coarse===null) return null;
+  // 细扫：从 coarse-CSTEP 起找更早的起音
+  let best=coarse;
+  for(let t=Math.max(lo, coarse-CSTEP); t<coarse; t+=FSTEP){
+    const txt = await asrRecognize(t, Math.min(waveBuf.duration, t+WIN));
+    if(asrStartsWithAnchor(txt, anchor)){ best=t; break; }
+  }
+  return best;
+}
 async function asrAlign(){
   if(!audioFile || !waveBuf){ toast('请先选择音频并等待波形就绪'); return; }
   if(!sentences.length){ toast('请先粘贴文稿并点「按标点切句」'); return; }
@@ -1153,32 +1226,27 @@ async function asrAlign(){
   const started = performance.now();
   try{
     const dur=waveBuf.duration, N=sentences.length;
-    const WIN=0.4, STEP=0.08, SHIFT_MIN=0.15, SEARCH_BACK=1.8, SEARCH_FWD=0.3;
+    // 双向搜索：既可能起音早于 RMS 边界（前移），也可能晚于（后移，
+    // 即本句开头混入了上一句尾音，如第十二句混进 "books and real hobbies"）。
+    const CSTEP=0.14, FSTEP=0.05, WIN=0.75, PAD=0.04;
+    const BACK=1.6, FWD=2.6, MIN_SHIFT=0.12;
     let changed=0, checked=0;
     for(let i=1;i<N;i++){
       const anchor = asrFirstAnchor(sentences[i].text);
       if(!anchor) continue;
       const rmsStart = sentences[i].start;
-      const lo = Math.max(0, rmsStart-SEARCH_BACK);
-      const hi = Math.min(dur-WIN, rmsStart+SEARCH_FWD);
-      let found=null;
+      const lo = Math.max(0, sentences[i-1].start + 0.15, rmsStart-BACK);
+      const hi = Math.min(dur-WIN, Math.max(rmsStart+FWD, sentences[i].end));
+      if(hi<=lo) continue;
       toast('ASR 校验边界 ' + i + '/' + (N-1) + ' …');
-      for(let t=lo; t<=hi; t+=STEP){
-        const txt = await asrRecognize(t, t+WIN);
-        if(asrNormWords(txt).indexOf(anchor)>=0){ found=t; break; }
-      }
+      const found = await asrFindOnset(anchor, lo, hi, CSTEP, FSTEP, WIN);
       checked++;
-      // 只在起音明显早于 RMS 边界时考虑前移
-      const shift = rmsStart - (found===null ? rmsStart : found);
-      if(found===null || shift < SHIFT_MIN || shift > SEARCH_BACK) continue;
-      // 交叉验证：候选点后 1.2s 必须含锚词，且 RMS 点后 1.2s 不应含锚词
-      const candTxt = await asrRecognize(found, Math.min(dur, found+1.2));
-      const rmsTxt  = await asrRecognize(rmsStart, Math.min(dur, rmsStart+1.2));
-      const candHit = asrNormWords(candTxt).indexOf(anchor)>=0;
-      const rmsHit  = asrNormWords(rmsTxt).indexOf(anchor)>=0;
-      if(!candHit || rmsHit) continue;   // 误命中或边界本就正确，不动
-      sentences[i-1].end = Math.max(0, found-0.06);
-      sentences[i].start = found+0.02;
+      if(found===null) continue;
+      if(Math.abs(found - rmsStart) < MIN_SHIFT) continue;
+      // 交叉验证：候选点必须落在本句合法区间内，避免把边界推到别的句子
+      if(found <= sentences[i-1].start + 0.1 || found >= sentences[i].end) continue;
+      sentences[i-1].end = Math.max(sentences[i-1].start+0.1, found - PAD);
+      sentences[i].start = found + PAD;
       changed++;
     }
     renderSentences();
@@ -1895,6 +1963,21 @@ async function toggleRecord(){
     const saveNote = saved ? '，已保存' : (activePackId ? '，自动保存失败请点「保存方案」' : '，当前未关联方案请点「保存方案」');
     toast('第 ' + (target+1) + ' 句录音完成（' + (finalBlob.size/1024).toFixed(0) +
           ' KB' + note + saveNote + '）。点「我的」回放，或点「A/B 对比」');
+
+    // 完整性检测：麦克风预热期可能把本句开头几个词丢掉（录进文件时就没有，
+    // 任何裁剪都补不回）。检测到开头缺词时明确提示重录，避免用户以为回放 bug。
+    // 仅桌面版（有 ASR）执行；失败静默，不影响已完成的录音与保存。
+    if(!isNative() && sentences[target]){
+      try{
+        const recog = await asrRecognizeBlob(finalBlob);
+        const cov = asrCoverage(sentences[target].text, recog);
+        if(!cov.enough){
+          const miss = cov.missingHead.length ? ('，疑似缺少开头「' + cov.missingHead.join(' ') + '」') : '';
+          toast('⚠ 第 ' + (target+1) + ' 句录音可能没录全' + miss +
+                '（识别为“' + recog.slice(0,40) + '”）。请在麦克风就绪后重新录这一句');
+        }
+      }catch(e){ /* ASR 不可用则跳过检测，不打扰用户 */ }
+    }
   };
   rec.start();
   btn.textContent = '■ 停止';

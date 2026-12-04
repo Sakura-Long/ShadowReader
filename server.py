@@ -82,6 +82,76 @@ def find_pack(pid):
         return None, None
     return d, read_json(mp)
 
+# ---------- 本机 ASR 服务：探活 + 自动拉起 ----------
+# 用户诉求：点了「ASR 精确对齐」若识别服务没开，不该直接不响应，应自动把它拉起来。
+# 配置项（环境变量，缺省用本机已知路径）：
+#   SHADOW_ASR_URL        ASR 服务地址（默认 http://127.0.0.1:8001/asr?rate=16000）
+#   SHADOW_ASR_HOME       asr_server.py 所在目录（默认 E:/AI_Agent/06_XiaoZhiVoice）
+#   SHADOW_ASR_PY         ASR 专用 python.exe（默认 E:/AI-Voice/.../python.exe）
+#   SHADOW_ASR_AUTOSTART  设为 0 可关闭自动拉起（默认开启）
+ASR_URL = os.environ.get('SHADOW_ASR_URL', 'http://127.0.0.1:8001/asr?rate=16000')
+ASR_HEALTH_URL = ASR_URL.split('/asr')[0] + '/health'
+ASR_HOME = os.environ.get('SHADOW_ASR_HOME', r'E:/AI_Agent/06_XiaoZhiVoice')
+ASR_PY = os.environ.get('SHADOW_ASR_PY',
+                        r'E:/AI-Voice/tonhub-CosyVoiceApp3/cosyvoice3/python.exe')
+ASR_AUTOSTART = os.environ.get('SHADOW_ASR_AUTOSTART', '1') != '0'
+_asr_proc = None          # 本进程拉起的 ASR 子进程（避免重复启动）
+_asr_lock = None          # 延迟创建，避免 import 阶段依赖 threading
+
+def _asr_alive(timeout=1.5):
+    """探活：健康检查返回 ok 即为就绪。"""
+    import urllib.request, urllib.error
+    try:
+        with urllib.request.urlopen(ASR_HEALTH_URL, timeout=timeout) as r:
+            return b'ok' in r.read().lower()
+    except Exception:
+        return False
+
+def _asr_spawn():
+    """启动本机 ASR 服务（脱离本进程生命周期，但记录句柄便于复用）。"""
+    global _asr_proc
+    import subprocess
+    script = os.path.join(ASR_HOME, 'asr_server.py')
+    if not os.path.isfile(script):
+        raise RuntimeError('未找到 ASR 启动脚本：%s（可用 SHADOW_ASR_HOME 指定）' % script)
+    if not os.path.isfile(ASR_PY):
+        raise RuntimeError('未找到 ASR 专用 Python：%s（可用 SHADOW_ASR_PY 指定）' % ASR_PY)
+    env = dict(os.environ)
+    env['PYTHONIOENCODING'] = 'utf-8'
+    # CREATE_NO_WINDOW：后台静默启动，不弹黑框；输出丢弃，避免管道写满阻塞
+    flags = 0x08000000 if os.name == 'nt' else 0
+    _asr_proc = subprocess.Popen(
+        [ASR_PY, script], cwd=ASR_HOME, env=env,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=flags)
+
+def ensure_asr_ready(max_wait=90):
+    """确保 ASR 服务可用：已就绪直接返回；否则拉起并轮询等待。
+    返回 (ok, message)。"""
+    global _asr_lock
+    if _asr_alive():
+        return True, 'ready'
+    if not ASR_AUTOSTART:
+        return False, '本机 ASR 服务未运行，且已禁用自动拉起（SHADOW_ASR_AUTOSTART=0）'
+    if _asr_lock is None:
+        import threading
+        _asr_lock = threading.Lock()
+    with _asr_lock:
+        # 双检：并发请求只拉起一次
+        if _asr_alive():
+            return True, 'ready'
+        try:
+            _asr_spawn()
+        except Exception as e:
+            return False, '自动启动 ASR 服务失败：%s' % e
+        # 轮询就绪（首次加载模型约 10s，留足余量）
+        deadline = time.time() + max_wait
+        while time.time() < deadline:
+            if _asr_alive(timeout=1.0):
+                return True, 'started'
+            time.sleep(0.5)
+        return False, 'ASR 服务已启动但 %d 秒内未就绪，请查看 asr_server.log' % max_wait
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
 
@@ -195,25 +265,37 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == '/api/asr':
             # 代理到本机 SenseVoice 服务；音频已由前端重采样为 16k 单声道 WAV。
             # 模型与 Python 环境留在 E:\AI-Voice，不进本仓库。
+            # 关键：服务没开时不再直接 503，而是自动拉起、等就绪后再重试一次。
             try:
                 import urllib.request, urllib.error
                 obj = json.loads(self._body().decode('utf-8'))
                 raw = base64.b64decode(obj.get('wavBase64') or '')
                 if not raw:
                     return self._json({'error': '空音频'}, 400)
-                # 默认指向本机 SenseVoice；SHADOW_ASR_URL 可覆盖，便于测试或换端口
-                asr_url = os.environ.get('SHADOW_ASR_URL',
-                                         'http://127.0.0.1:8001/asr?rate=16000')
-                req = urllib.request.Request(
-                    asr_url, data=raw,
-                    method='POST', headers={'Content-Type': 'application/octet-stream'})
-                try:
+
+                def _post_asr():
+                    req = urllib.request.Request(
+                        ASR_URL, data=raw,
+                        method='POST', headers={'Content-Type': 'application/octet-stream'})
                     with urllib.request.urlopen(req, timeout=180) as resp:
-                        result = json.loads(resp.read().decode('utf-8'))
-                except (urllib.error.URLError, TimeoutError, OSError) as e:
-                    return self._json({
-                        'error': '本机 ASR 服务未就绪（%s）。请先双击 06_XiaoZhiVoice/5-启动ASR服务.bat，等黑框显示「SenseVoice 就绪」后重试。' % e}, 503)
-                return self._json({'ok': True, 'text': str(result.get('text') or '')})
+                        return json.loads(resp.read().decode('utf-8'))
+
+                auto_started = False
+                try:
+                    result = _post_asr()
+                except (urllib.error.URLError, TimeoutError, OSError):
+                    # 第一次连不上：自动拉起并等待，再重试一次
+                    ok, msg = ensure_asr_ready()
+                    if not ok:
+                        return self._json({'error': msg}, 503)
+                    auto_started = True
+                    try:
+                        result = _post_asr()
+                    except (urllib.error.URLError, TimeoutError, OSError) as e:
+                        return self._json({
+                            'error': 'ASR 服务已拉起但连接失败（%s），请查看 asr_server.log' % e}, 503)
+                return self._json({'ok': True, 'text': str(result.get('text') or ''),
+                                   'autoStarted': auto_started})
             except Exception as e:
                 return self._json({'error': '识别失败: %s' % e}, 500)
         if u.path != '/api/save':

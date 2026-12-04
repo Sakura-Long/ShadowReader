@@ -47,10 +47,25 @@ function cdpConnect(wsUrl) {
 }
 
 async function main() {
-  // 真实历史坏录音：rec_1，EBML(WebM)，头部 1.78s 静音
-  const meta = JSON.parse(fs.readFileSync(path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json'), 'utf-8'));
-  const badB64 = meta.recordings['1'];
-  if (!badB64) { console.log('缺少真实历史第二句录音'); process.exit(2); }
+  // 真实历史坏录音：rec_1，EBML(WebM)，头部 1.78s 静音。
+  // 注意：v1.18 载入时会静默回写裁剪结果，pack.json 里的 rec_1 可能已被改成 WAV。
+  // 因此优先从历史备份 pack.json.asr.bak2 取原始未裁剪样本，保证测试输入始终是"坏数据"。
+  const packPath = path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json');
+  const bakPath = path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json.asr.bak2');
+  function pickUntrimmed(){
+    for (const p of [bakPath, packPath]) {
+      try {
+        const m = JSON.parse(fs.readFileSync(p, 'utf-8'));
+        const b = (m.recordings || {})['1'];
+        if (b && Buffer.from(b, 'base64').slice(0, 4).toString('ascii') !== 'RIFF') return { b, p };
+      } catch (e) {}
+    }
+    return null;
+  }
+  const picked = pickUntrimmed();
+  if (!picked) { console.log('缺少真实历史未裁剪录音（备份与现库都已是 WAV）'); process.exit(2); }
+  const badB64 = picked.b;
+  const meta = JSON.parse(fs.readFileSync(packPath, 'utf-8'));
   const audioName = meta.audioName || meta.audioFile || 'audio.wav';
   const audioPath = path.join(ROOT, '方案库', 'pmx3fizaja16h', audioName);
   const audioB64 = fs.existsSync(audioPath) ? fs.readFileSync(audioPath).toString('base64') : '';

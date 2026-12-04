@@ -47,8 +47,19 @@ function cdpConnect(wsUrl) {
 
 async function main() {
   // 用方案库真实第二句录音（含头部静音）
-  const meta = JSON.parse(fs.readFileSync(path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json'), 'utf-8'));
-  const b64 = meta.recordings['1'];
+  const packPath = path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json');
+  const meta = JSON.parse(fs.readFileSync(packPath, 'utf-8'));
+  // v1.18 载入时会静默回写裁剪结果，pack.json 的 rec_1 可能已是 WAV；
+  // 优先取历史备份里的原始未裁剪 WebM，保证"应裁掉 1.75s"前置成立。
+  const b64 = (() => {
+    for (const p of [path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json.asr.bak2'), packPath]) {
+      try {
+        const b = (JSON.parse(fs.readFileSync(p, 'utf-8')).recordings || {})['1'];
+        if (b && Buffer.from(b, 'base64').slice(0, 4).toString('ascii') !== 'RIFF') return b;
+      } catch (e) {}
+    }
+    return meta.recordings['1'];
+  })();
   if (!b64) { console.log('缺少真实第二句录音'); process.exit(2); }
   // 找音频文件供保存用
   const audioName = meta.audioName || meta.audioFile;

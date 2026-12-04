@@ -45,9 +45,19 @@ function run(cmd, args) {
 }
 
 async function main() {
-  // 读方案包录音 base64
-  const meta = JSON.parse(fs.readFileSync(path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json'), 'utf-8'));
-  const b64 = meta.recordings['1'];
+  // 读方案包录音 base64；优先取历史备份里的原始未裁剪 WebM
+  // （v1.18 载入回写后，pack.json 的 rec_1 可能已是裁剪后的 WAV）
+  const packPath = path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json');
+  const meta = JSON.parse(fs.readFileSync(packPath, 'utf-8'));
+  const b64 = (() => {
+    for (const p of [path.join(ROOT, '方案库', 'pmx3fizaja16h', 'pack.json.asr.bak2'), packPath]) {
+      try {
+        const b = (JSON.parse(fs.readFileSync(p, 'utf-8')).recordings || {})['1'];
+        if (b && Buffer.from(b, 'base64').slice(0, 4).toString('ascii') !== 'RIFF') return b;
+      } catch (e) {}
+    }
+    return meta.recordings['1'];
+  })();
   if (!b64) { console.log('没有真实第二句录音'); process.exit(2); }
 
   const srv = spawn('python', ['server.py', String(PORT), '--no-browser'], { cwd: ROOT, stdio: 'ignore' });
