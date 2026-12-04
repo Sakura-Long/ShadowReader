@@ -66,7 +66,7 @@ if errorlevel 1 (
 echo.
 echo [5/5] 复制到 APP安装包 目录...
 cd /d "%~dp0"
-copy /Y "android\app\build\outputs\apk\release\app-release.apk" "APP安装包\逐句跟读-v1.20-release.apk" >nul
+copy /Y "android\app\build\outputs\apk\release\app-release.apk" "APP安装包\逐句跟读-v1.21-release.apk" >nul
 if errorlevel 1 (
   echo 复制失败，请检查 APP安装包 目录是否存在。
   pause
@@ -76,7 +76,7 @@ if errorlevel 1 (
 echo.
 echo ============================================
 echo   打包完成！正式签名版 APK：
-echo   %~dp0APP安装包\逐句跟读-v1.20-release.apk
+echo   %~dp0APP安装包\逐句跟读-v1.21-release.apk
 echo ============================================
 echo.
 echo 注意：正式版与 debug 版签名不同，不能覆盖安装，

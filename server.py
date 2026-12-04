@@ -96,9 +96,9 @@ ASR_PY = os.environ.get('SHADOW_ASR_PY',
                         r'E:/AI-Voice/tonhub-CosyVoiceApp3/cosyvoice3/python.exe')
 ASR_AUTOSTART = os.environ.get('SHADOW_ASR_AUTOSTART', '1') != '0'
 try:
-    ASR_IDLE = int(os.environ.get('SHADOW_ASR_IDLE', '300') or 0)
+    ASR_IDLE = int(os.environ.get('SHADOW_ASR_IDLE', '120') or 0)
 except ValueError:
-    ASR_IDLE = 300        # 空闲多少秒后回收自拉起的 ASR；0 表示永不回收
+    ASR_IDLE = 120        # 空闲多少秒后回收自拉起的 ASR；0 表示永不回收
 _asr_proc = None          # 本进程拉起的 ASR 子进程（避免重复启动）
 _asr_lock = None          # 延迟创建，避免 import 阶段依赖 threading
 _asr_last_used = 0.0      # 最近一次成功识别的时间戳（空闲回收计时基准）
@@ -138,7 +138,7 @@ def _asr_reap_loop():
     因此空闲超过 ASR_IDLE 秒就把自拉起的子进程收掉；下次点对齐会再次自动拉起。
     """
     global _asr_proc
-    interval = 5.0 if ASR_IDLE < 60 else 20.0
+    interval = 5.0 if ASR_IDLE < 60 else (10.0 if ASR_IDLE < 300 else 20.0)
     while True:
         time.sleep(interval)
         if ASR_IDLE <= 0:
