@@ -2057,21 +2057,40 @@ async function autoSaveRecordings(){
     return false;
   }
 }
-function restoreRecordings(recs){
+async function restoreRecordings(recs){
   // 先释放上一套方案的录音 blob URL，避免内存泄漏
   for(const k of Object.keys(recStore)){
     if(recStore[k] && recStore[k].url) URL.revokeObjectURL(recStore[k].url);
   }
   for(const k of Object.keys(recStore)) delete recStore[k];
   const src = recs||{};
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  let trimmed = 0;
   for(const k of Object.keys(src)){
     try{
-      const blob = new Blob([b64decode(src[k])], {type:'audio/webm'});
+      let blob = new Blob([b64decode(src[k])], {type:'audio/webm'});
+      // 关键修复：历史遗留录音在落盘时可能未经裁剪（头部含麦克风预热静音，
+      // 典型如第一期第二句从 engineer 才开始）。录制端裁剪只覆盖"录完那一刻"，
+      // 老数据不会再经过 onstop。读回时做同样的裁剪，保证重启后也从第一个字开始。
+      let decoded = null;
+      try{
+        const ctx = new Ctx();
+        try{ decoded = await ctx.decodeAudioData(await blob.arrayBuffer()); }
+        finally{ try{ if(ctx.close) ctx.close(); }catch(e){} }
+      }catch(e){ /* 解码失败保留原始 blob，绝不丢录音 */ }
+      if(decoded){
+        const r = trimLeadingSilence(decoded);
+        if(!r.empty && r.trimStartSec > 0.05){
+          blob = encodeWav(r.buffer);
+          trimmed++;
+        }
+      }
       recStore[k] = {blob, url:URL.createObjectURL(blob)};
     }catch(e){}
   }
   el('recAudio').pause();
   renderSentences(true);
+  return trimmed;
 }
 async function loadPack(){
   const id = el('projSel').value;
@@ -2079,7 +2098,7 @@ async function loadPack(){
   try{
     const loaded = await Store.load(id);
     const p = loaded.pack, ab = loaded.audio;
-    restoreRecordings(loaded.recordings);
+    const trimmed = await restoreRecordings(loaded.recordings);
     audio.pause();
     const st = p.settings || {};
     if(st.thresh!=null) el('thresh').value = st.thresh;
@@ -2098,7 +2117,11 @@ async function loadPack(){
     }
     activePackId = id;
     el('projSel').value = String(id);
-    toast('已载入「' + p.name + '」：' + sentences.length + ' 句，时间轴已就绪');
+    // 历史录音在读回时补齐了头部裁剪，静默回写磁盘一次，永久修复老数据，
+    // 避免每次启动都重复解码裁剪（也让导出的方案包带上正确录音）。
+    if(trimmed>0){ try{ await autoSaveRecordings(); }catch(e){} }
+    toast('已载入「' + p.name + '」：' + sentences.length + ' 句，时间轴已就绪' +
+          (trimmed>0 ? '，已自动修复 ' + trimmed + ' 条旧录音的开头静音' : ''));
     if(window.innerWidth<=900) switchTab('reader');
   }catch(err){ toast('载入失败：' + (err && err.message ? err.message : String(err))); }
 }
@@ -2298,7 +2321,7 @@ async function importPackBundle(file){
       text:p.text||'', sentences:p.sentences, settings:p.settings||{}
     };
     await Store.save(npack);
-    restoreRecordings(data.pack.recordings);
+    await restoreRecordings(data.pack.recordings);
     await refreshPacks(npack.id, true);
     el('projSel').value = String(npack.id);
     toast('已导入方案包：' + npack.name + (audioBlob?'':'（音频缺失，需重新选音频）'));

@@ -41,6 +41,9 @@ tools/_cdp-profile-record/
 tools/_cdp-profile-realtrim/
 tools/_cdp-profile-headsilence/
 tools/_cdp-profile-restart/
+tools/_cdp-profile-historical/
+tools/_tmp_probe/
+tools/_append_pitfalls.py
 tools/e2e-recorded.webm
 tools/e2e-recorded.wav
 tools/fake-mic.wav
