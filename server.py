@@ -95,8 +95,15 @@ ASR_HOME = os.environ.get('SHADOW_ASR_HOME', r'E:/AI_Agent/06_XiaoZhiVoice')
 ASR_PY = os.environ.get('SHADOW_ASR_PY',
                         r'E:/AI-Voice/tonhub-CosyVoiceApp3/cosyvoice3/python.exe')
 ASR_AUTOSTART = os.environ.get('SHADOW_ASR_AUTOSTART', '1') != '0'
+try:
+    ASR_IDLE = int(os.environ.get('SHADOW_ASR_IDLE', '300') or 0)
+except ValueError:
+    ASR_IDLE = 300        # 空闲多少秒后回收自拉起的 ASR；0 表示永不回收
 _asr_proc = None          # 本进程拉起的 ASR 子进程（避免重复启动）
 _asr_lock = None          # 延迟创建，避免 import 阶段依赖 threading
+_asr_last_used = 0.0      # 最近一次成功识别的时间戳（空闲回收计时基准）
+_asr_inflight = 0         # 正在处理的识别请求数（>0 时禁止回收）
+_asr_reaper = None        # 空闲回收线程（只启动一次）
 
 def _asr_alive(timeout=1.5):
     """探活：健康检查返回 ok 即为就绪。"""
@@ -106,6 +113,66 @@ def _asr_alive(timeout=1.5):
             return b'ok' in r.read().lower()
     except Exception:
         return False
+
+def _asr_touch():
+    """每次成功识别都刷新空闲计时，保证对齐任务进行中不会被回收。"""
+    global _asr_last_used
+    _asr_last_used = time.time()
+
+def _asr_begin():
+    """识别请求开始：标记进行中并刷新计时（长音频识别可能持续很久）。"""
+    global _asr_inflight
+    _asr_inflight += 1
+    _asr_touch()
+
+def _asr_end():
+    """识别请求结束：解除进行中标记，空闲计时从此刻重新起算。"""
+    global _asr_inflight
+    _asr_inflight = max(0, _asr_inflight - 1)
+    _asr_touch()
+
+def _asr_reap_loop():
+    """空闲回收：只终止「本进程自己拉起」的 ASR，绝不碰用户自己开的服务。
+
+    SenseVoice 常驻约 1.5GB 内存 + 1.5GB 显存，长期挂着对同时跑 TTS 的机器不友好，
+    因此空闲超过 ASR_IDLE 秒就把自拉起的子进程收掉；下次点对齐会再次自动拉起。
+    """
+    global _asr_proc
+    interval = 5.0 if ASR_IDLE < 60 else 20.0
+    while True:
+        time.sleep(interval)
+        if ASR_IDLE <= 0:
+            continue
+        p = _asr_proc
+        if p is None:
+            continue
+        if _asr_inflight > 0:      # 有识别请求在跑，绝不能杀
+            continue
+        if time.time() - _asr_last_used < ASR_IDLE:
+            continue
+        # 二次复查：避免刚判定完就有新请求进来
+        if _asr_inflight > 0 or time.time() - _asr_last_used < ASR_IDLE:
+            continue
+        try:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(timeout=8)
+                except Exception:
+                    p.kill()
+        except Exception:
+            pass
+        _asr_proc = None
+
+def _start_asr_reaper():
+    """按需启动回收线程（守护线程，不阻塞服务退出）。"""
+    global _asr_reaper
+    if ASR_IDLE <= 0 or _asr_reaper is not None:
+        return
+    import threading
+    t = threading.Thread(target=_asr_reap_loop, name='asr-idle-reaper', daemon=True)
+    t.start()
+    _asr_reaper = t
 
 def _asr_spawn():
     """启动本机 ASR 服务（脱离本进程生命周期，但记录句柄便于复用）。"""
@@ -124,6 +191,8 @@ def _asr_spawn():
         [ASR_PY, script], cwd=ASR_HOME, env=env,
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=flags)
+    _asr_touch()
+    _start_asr_reaper()
 
 def ensure_asr_ready(max_wait=90):
     """确保 ASR 服务可用：已就绪直接返回；否则拉起并轮询等待。
@@ -148,7 +217,9 @@ def ensure_asr_ready(max_wait=90):
         deadline = time.time() + max_wait
         while time.time() < deadline:
             if _asr_alive(timeout=1.0):
+                _asr_touch()
                 return True, 'started'
+            _asr_touch()   # 启动中同样算"忙"，避免空闲回收在加载模型时误杀
             time.sleep(0.5)
         return False, 'ASR 服务已启动但 %d 秒内未就绪，请查看 asr_server.log' % max_wait
 
@@ -281,19 +352,23 @@ class Handler(BaseHTTPRequestHandler):
                         return json.loads(resp.read().decode('utf-8'))
 
                 auto_started = False
+                _asr_begin()
                 try:
-                    result = _post_asr()
-                except (urllib.error.URLError, TimeoutError, OSError):
-                    # 第一次连不上：自动拉起并等待，再重试一次
-                    ok, msg = ensure_asr_ready()
-                    if not ok:
-                        return self._json({'error': msg}, 503)
-                    auto_started = True
                     try:
                         result = _post_asr()
-                    except (urllib.error.URLError, TimeoutError, OSError) as e:
-                        return self._json({
-                            'error': 'ASR 服务已拉起但连接失败（%s），请查看 asr_server.log' % e}, 503)
+                    except (urllib.error.URLError, TimeoutError, OSError):
+                        # 第一次连不上：自动拉起并等待，再重试一次
+                        ok, msg = ensure_asr_ready()
+                        if not ok:
+                            return self._json({'error': msg}, 503)
+                        auto_started = True
+                        try:
+                            result = _post_asr()
+                        except (urllib.error.URLError, TimeoutError, OSError) as e:
+                            return self._json({
+                                'error': 'ASR 服务已拉起但连接失败（%s），请查看 asr_server.log' % e}, 503)
+                finally:
+                    _asr_end()   # 解除"进行中"标记并重置空闲计时
                 return self._json({'ok': True, 'text': str(result.get('text') or ''),
                                    'autoStarted': auto_started})
             except Exception as e:
