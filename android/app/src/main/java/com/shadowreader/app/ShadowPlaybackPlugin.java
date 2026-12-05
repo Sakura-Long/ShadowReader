@@ -37,6 +37,7 @@ public class ShadowPlaybackPlugin extends Plugin {
                     call.getDouble("position", 0.0),
                     call.getBoolean("playing", false),
                     call.getBoolean("loop", false),
+                    call.getBoolean("loopAll", false),
                     call.getDouble("gap", 0.0),
                     call.getDouble("rate", 1.0),
                     call.getString("title", "逐句跟读")
@@ -49,7 +50,7 @@ public class ShadowPlaybackPlugin extends Plugin {
 
     @PluginMethod
     public void setLoop(PluginCall call) {
-        PlaybackService.setPreparedLoop(call.getBoolean("loop", false));
+        PlaybackService.setPreparedLoop(call.getBoolean("loop", false), call.getBoolean("loopAll", false));
         call.resolve();
     }
 
@@ -76,6 +77,7 @@ public class ShadowPlaybackPlugin extends Plugin {
         JSObject o = new JSObject();
         o.put("playing", s.playing);
         o.put("loop", s.loop);
+        o.put("loopAll", s.loopAll);
         o.put("index", s.index);
         o.put("position", s.position);
         o.put("rate", s.rate);

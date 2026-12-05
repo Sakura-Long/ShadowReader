@@ -46,6 +46,7 @@ public class PlaybackService extends Service {
     public static class Snapshot {
         public boolean playing;
         public boolean loop;
+        public boolean loopAll;
         public int index;
         public double position;
         public double rate;
@@ -57,6 +58,7 @@ public class PlaybackService extends Service {
     private static boolean prepared = false;
     private static boolean prefPlaying = false;
     private static boolean prefLoop = false;
+    private static boolean prefLoopAll = false;
     private static double prefGapMs = 0;
     private static double prefRate = 1;
     private static String prefUri = "";
@@ -71,7 +73,7 @@ public class PlaybackService extends Service {
 
     public static synchronized void prepare(String uri, double[] starts, double[] ends, String[] texts,
                                             int index, double position, boolean playing, boolean loop,
-                                            double gapMs, double rate, String title) {
+                                            boolean loopAll, double gapMs, double rate, String title) {
         prefUri = uri == null ? "" : uri;
         prefStarts = starts == null ? new double[0] : starts;
         prefEnds = ends == null ? new double[0] : ends;
@@ -80,6 +82,7 @@ public class PlaybackService extends Service {
         prefPosition = position;
         prefPlaying = playing;
         prefLoop = loop;
+        prefLoopAll = loopAll;
         prefGapMs = gapMs;
         prefRate = rate > 0 ? rate : 1;
         prefTitle = title == null || title.isEmpty() ? "逐句跟读" : title;
@@ -88,6 +91,7 @@ public class PlaybackService extends Service {
         if (instance != null && instance.active) {
             // 前台网页仍在播放时，仅在通知/锁屏展示最新句子信息，不抢占播放
             instance.loop = prefLoop;
+            instance.loopAll = prefLoopAll;
             instance.title = prefTitle;
             instance.syncStaticArrays();
             instance.updateNotification();
@@ -102,10 +106,12 @@ public class PlaybackService extends Service {
         }
     }
 
-    public static synchronized void setPreparedLoop(boolean loop) {
+    public static synchronized void setPreparedLoop(boolean loop, boolean loopAll) {
         prefLoop = loop;
+        prefLoopAll = loopAll;
         if (instance != null && instance.active) {
             instance.loop = loop;
+            instance.loopAll = loopAll;
             instance.cancelBoundary();
             instance.scheduleBoundary();
             instance.updateNotification();
@@ -135,6 +141,7 @@ public class PlaybackService extends Service {
         if (instance != null && instance.active) {
             s.playing = instance.playing;
             s.loop = instance.loop;
+            s.loopAll = instance.loopAll;
             s.index = instance.index;
             s.position = instance.player != null ? instance.player.getCurrentPosition() / 1000.0 : prefPosition;
             s.rate = instance.rate;
@@ -144,6 +151,7 @@ public class PlaybackService extends Service {
         }
         s.playing = prefPlaying;
         s.loop = prefLoop;
+        s.loopAll = prefLoopAll;
         s.index = prefIndex;
         s.position = prefPosition;
         s.rate = prefRate;
@@ -162,6 +170,7 @@ public class PlaybackService extends Service {
     private boolean active = false;
     private boolean playing = false;
     private boolean loop = false;
+    private boolean loopAll = false;
     private int index = -1;
     private double gapMs = 0;
     private double rate = 1;
@@ -229,6 +238,7 @@ public class PlaybackService extends Service {
             syncStaticArrays();
             index = Math.max(-1, Math.min(prefIndex, starts.length - 1));
             loop = prefLoop;
+            loopAll = prefLoopAll;
             gapMs = prefGapMs;
             rate = prefRate > 0 ? prefRate : 1;
             title = prefTitle;
@@ -334,6 +344,8 @@ public class PlaybackService extends Service {
             handler.postDelayed(gapResumeTask, (long) gapMs);
         } else {
             index++;
+            // 整篇循环：最后一句播完回到第 1 句；否则像原来一样停在末尾
+            if (index >= starts.length && loopAll && starts.length > 0) index = 0;
             if (index < starts.length) {
                 try {
                     player.seekTo((int) (starts[index] * 1000));
@@ -414,6 +426,7 @@ public class PlaybackService extends Service {
         prefPosition = player != null ? player.getCurrentPosition() / 1000.0 : prefPosition;
         prefPlaying = playing;
         prefLoop = loop;
+        prefLoopAll = loopAll;
         prefRate = rate;
         prefTitle = title;
     }

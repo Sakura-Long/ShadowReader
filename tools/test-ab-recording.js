@@ -88,7 +88,8 @@ function runAbHandler(overrides) {
     playSentence: (i) => calls.push('playSentence:' + i),
     playRecording: (i) => calls.push('playRecording:' + i),
     cancelBoundary: () => calls.push('cancelBoundary'),
-    setLoop: (v) => calls.push('setLoop:' + v),
+    setLoopMode: (v) => calls.push('setLoopMode:' + v),
+    loopMode: 'off',
     audio, recAbTimer: null, loopPending: false, abActive: false,
   }, overrides || {});
   const sandbox = vm.createContext(ctx);
@@ -128,7 +129,7 @@ function main() {
   const r1 = runAbHandler();
   check(r1.calls.includes('cancelBoundary'), 'A/B 开始必须取消句尾/循环定时器',
         '实际调用：' + JSON.stringify(r1.calls));
-  check(r1.calls.includes('setLoop:false'), 'A/B 期间必须临时关闭单句循环',
+  check(r1.calls.includes('setLoopMode:off'), 'A/B 期间必须临时关闭循环（单句/整篇都要关）',
         '实际调用：' + JSON.stringify(r1.calls));
 
   // B3：切换时机必须按倍速折算，不能固定 +250ms

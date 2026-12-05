@@ -402,7 +402,7 @@ html[data-theme="light"] .modal{background:rgba(226,233,244,.6)}
         <button id="replayBtn" title="重播当前句">↻</button>
         <button id="nextBtn" title="下一句">⏭</button>
       </div>
-      <button id="loopBtn" class="loop-btn" title="单句循环 (L)" aria-pressed="false">↻ 循环</button>
+      <button id="loopBtn" class="loop-btn" title="循环模式：不循环 (L)" aria-pressed="false">↻ 循环</button>
       <button id="followBtn" class="loop-btn active" title="播放跟随 (F)" aria-pressed="true">⇅ 跟随</button>
       <button class="more-btn" id="moreBtn">更多 ▴</button>
     </div>
@@ -423,6 +423,7 @@ html[data-theme="light"] .modal{background:rgba(226,233,244,.6)}
       </select>
     </div>
     <label class="toggle"><input type="checkbox" id="loop">单句循环</label>
+    <label class="toggle"><input type="checkbox" id="loopAll">整篇循环</label>
     <label class="toggle"><input type="checkbox" id="follow" checked>播放跟随</label>
     <div class="ctl-group">
       <label>间隔</label>
@@ -597,17 +598,38 @@ let viewStart = 0, viewEnd = 0;
 const MIN_VIEW = 0.2;          // 最小缩放窗口 0.2 秒，避免放大到样本级失去意义
 let wavePan = null;            // 空白处拖动平移视图的状态
 
-/* 单句循环：桌面复选框与移动端按钮共用同一状态，统一入口避免不同步 */
-function setLoop(on){
-  el('loop').checked = !!on;
-  el('loopBtn').classList.toggle('active', !!on);
-  el('loopBtn').setAttribute('aria-pressed', !!on ? 'true' : 'false');
-  if(isNative() && window.ShadowPlayback){
-    window.ShadowPlayback.setLoop({loop:!!on}).catch(()=>{});
-  }
-  if(!!on) scheduleBoundary(); else cancelBoundary();
+/* 循环模式：off=不循环 / sentence=单句循环 / all=整篇循环。
+   桌面两个复选框、移动端一个循环按钮、快捷键 L 共用同一状态，统一入口避免不同步。 */
+const LOOP_MODES = ['off','sentence','all'];
+let loopMode = 'off';
+function loopModeLabel(m){
+  return m==='sentence' ? '单句循环' : (m==='all' ? '整篇循环' : '不循环');
 }
-function toggleLoop(){ setLoop(!el('loop').checked); }
+function setLoopMode(mode, opts){
+  loopMode = LOOP_MODES.indexOf(mode)>=0 ? mode : 'off';
+  const one = loopMode==='sentence', all = loopMode==='all';
+  el('loop').checked = one;
+  el('loopAll').checked = all;
+  const b = el('loopBtn');
+  b.classList.toggle('active', loopMode!=='off');
+  b.setAttribute('aria-pressed', loopMode!=='off' ? 'true' : 'false');
+  b.textContent = all ? '🔁 整篇' : (one ? '↻ 单句' : '↻ 循环');
+  b.title = '循环模式：' + loopModeLabel(loopMode) + ' (L)';
+  if(loopPending){   // 句间间隔中切换模式：按停止处理，别让残留的续播定时器把音频又拉起来
+    cancelBoundary();
+    loopPending = false;
+    el('playBtn').textContent = '▶';
+    if(!bgHandoff) prepareBackground();
+  }
+  if(isNative() && window.ShadowPlayback){
+    window.ShadowPlayback.setLoop({loop:one, loopAll:all}).catch(()=>{});
+  }
+  scheduleBoundary();          // 模式变了，句尾定时器要按新模式重排
+  if(!(opts && opts.silent)) toast('循环模式：' + loopModeLabel(loopMode));
+}
+function toggleLoop(){
+  setLoopMode(LOOP_MODES[(LOOP_MODES.indexOf(loopMode)+1) % LOOP_MODES.length]);
+}
 
 /* 播放跟随：桌面复选框与移动端按钮共用同一状态 */
 function setFollow(on, silent){
@@ -1703,7 +1725,15 @@ function playSentence(i){
 function playPause(){
   if(recAbTimer){ clearTimeout(recAbTimer); recAbTimer = null; }  // 手动操作即中断 A/B
   if(audio.paused){
-    if(loopPending){ cancelBoundary(); loopPending = false; }   // 间隔等待中手动继续，直接重播本句
+    if(loopPending){
+      // 单句循环的句间间隔：句尾已停、只等 gap 后自动续播。此时按钮显示「暂停」，
+      // 用户点它就是要停止；旧版在这里走「继续播放」分支，导致这段窗口根本停不下来。
+      cancelBoundary();          // 同时清掉 loopResumeTimer，阻止自动续播
+      loopPending = false;
+      el('playBtn').textContent = '▶';
+      if(!bgHandoff) prepareBackground();
+      return;
+    }
     if(currentIndex>=0 && audio.currentTime >= sentences[currentIndex].end-0.05){
       audio.currentTime = sentences[currentIndex].start;
     }
@@ -1715,27 +1745,57 @@ function playPause(){
     el('playBtn').textContent = '▶';
   }
 }
-/* 单句循环的句尾边界：精确定时器在句尾前触发，触发瞬间直接定位回句首。
+/* 句尾边界定时器：单句循环在本句句尾回跳，整篇循环只在最后一句句尾回卷。
    与旧的 timeupdate 判定相比，回跳不再受 250ms 事件间隔影响，不会读到下一句。 */
 function cancelBoundary(){
   if(boundaryTimer){ clearTimeout(boundaryTimer); boundaryTimer=null; }
   if(loopResumeTimer){ clearTimeout(loopResumeTimer); loopResumeTimer=null; }
 }
+function loopTailEnd(){
+  // 整篇循环的回卷点：最后一句的句尾；句子超出音频时长时以音频时长为准。
+  const dur = isFinite(audio.duration) ? audio.duration : 0;
+  if(!sentences.length) return dur;
+  const last = sentences[sentences.length-1];
+  return dur > 0 ? Math.min(last.end, dur) : last.end;
+}
 function scheduleBoundary(){
   if(boundaryTimer){ clearTimeout(boundaryTimer); boundaryTimer=null; }
-  if(!el('loop').checked || currentIndex<0 || audio.paused || loopPending ||
-     !sentences[currentIndex]) return;
-  const s = sentences[currentIndex];
-  const remain = s.end - audio.currentTime;
-  if(remain <= 0) return;
+  if(loopPending || loopMode==='off' || currentIndex<0 || audio.paused) return;
+  if(!sentences[currentIndex]) return;
   const rate = parseFloat(el('rate').value) || 1;
+  if(loopMode==='sentence'){
+    const remain = sentences[currentIndex].end - audio.currentTime;
+    if(remain <= 0) return;
+    const ms = Math.max(0, remain/rate*1000 - LOOP_LEAD_MS);
+    boundaryTimer = setTimeout(()=>{
+      boundaryTimer = null;
+      if(loopMode==='sentence' && currentIndex>=0 && !audio.paused && sentences[currentIndex]){
+        finishSentence(currentIndex);
+      }
+    }, ms);
+    return;
+  }
+  // 整篇循环：中间句不做任何干预，让它连续播；只需在最后一句句尾回卷，
+  // 否则听感会被拆成「一句一停」，那就变成单句循环了。
+  const remain = loopTailEnd() - audio.currentTime;
+  if(remain <= 0) return;      // 已越过回卷点：交给 timeupdate / ended 兜底
   const ms = Math.max(0, remain/rate*1000 - LOOP_LEAD_MS);
   boundaryTimer = setTimeout(()=>{
     boundaryTimer = null;
-    if(el('loop').checked && currentIndex>=0 && !audio.paused && sentences[currentIndex]){
-      finishSentence(currentIndex);
-    }
+    if(loopMode==='all' && !audio.paused) wrapToHead();
   }, ms);
+}
+/* 整篇循环回到第一句开头：不暂停、不等间隔，保持「整段连续循环」的听感。 */
+function wrapToHead(){
+  if(!sentences.length) return;
+  audio.currentTime = Math.max(0, sentences[0].start);
+  el('seek').value = audio.currentTime;
+  setCurrent(0);
+  audio.playbackRate = parseFloat(el('rate').value) || 1;
+  if(audio.paused) audio.play().catch(()=>{});
+  el('playBtn').textContent = '❚❚';
+  prepareBackground();
+  scheduleBoundary();
 }
 function finishSentence(i){
   if(loopPending) return;
@@ -1750,7 +1810,7 @@ function finishSentence(i){
   loopResumeTimer = setTimeout(()=>{
     loopResumeTimer = null;
     loopPending = false;
-    if(el('loop').checked && currentIndex===i && sentences[i]){
+    if(loopMode==='sentence' && currentIndex===i && sentences[i]){
       audio.playbackRate = parseFloat(el('rate').value) || 1;
       audio.play().catch(()=>{});
       el('playBtn').textContent = '❚❚';
@@ -1769,9 +1829,14 @@ audio.addEventListener('timeupdate', ()=>{
   // 旧版把判定放在 timeupdate 里且只提前 60ms：timeupdate 间隔约 250ms，
   // 触发时播放头早已越过句尾，用户会听到下一句的一两个单词才回跳。
   if(loopPending) return;  // 等待 gap 期间不让自动推进把循环目标带走
-  if(el('loop').checked && currentIndex>=0 && sentences[currentIndex] &&
+  if(loopMode==='sentence' && currentIndex>=0 && sentences[currentIndex] &&
      t >= sentences[currentIndex].end + 0.15){
     finishSentence(currentIndex);
+    return;
+  }
+  // 整篇循环：定时器被系统延迟时，越过最后一句句尾 150ms 仍未回卷则立即补一次
+  if(loopMode==='all' && !audio.paused && t >= loopTailEnd() + 0.15){
+    wrapToHead();
     return;
   }
 
@@ -1785,7 +1850,11 @@ audio.addEventListener('loadedmetadata', ()=>{
   el('seek').max = audio.duration || 100;
   el('seek').value = 0;
 });
-audio.addEventListener('ended', ()=>{ el('playBtn').textContent = '▶'; });
+audio.addEventListener('ended', ()=>{
+  // 整篇循环：播到文件末尾（含末句之后的尾部内容）后回到第一句重播
+  if(loopMode==='all' && sentences.length){ wrapToHead(); return; }
+  el('playBtn').textContent = '▶';
+});
 
 /* ---------- Android 后台播放（原生前台服务托管） ----------
    网页播放期间持续把「音频文件 URI + 句子边界 + 循环/倍速/进度」写入原生静态状态。
@@ -1828,7 +1897,8 @@ function prepareBackground(forcePlaying){
         index: currentIndex,
         position: isFinite(audio.currentTime) ? audio.currentTime : 0,
         playing: bgHandoff ? bgWasPlaying : (forcePlaying ? true : !audio.paused),
-        loop: el('loop').checked,
+        loop: loopMode==='sentence',
+        loopAll: loopMode==='all',
         gap: parseFloat(el('gap').value) || 0,
         rate: parseFloat(el('rate').value) || 1,
         title: audioFile.name || '逐句跟读'
@@ -1849,7 +1919,8 @@ async function restoreFromBackground(){
     if(Number.isInteger(st.index) && st.index>=0 && sentences[st.index]) setCurrent(st.index);
     const pos = Number(st.position)||0;
     if(isFinite(audio.duration)) audio.currentTime = Math.min(pos, Math.max(0, audio.duration - 0.01));
-    if(st.loop!=null) setLoop(!!st.loop);
+    if(st.loopAll) setLoopMode('all', {silent:true});
+    else if(st.loop!=null) setLoopMode(st.loop ? 'sentence' : 'off', {silent:true});
     audio.playbackRate = parseFloat(el('rate').value) || 1;
     if(st.playing && st.index>=0){
       audio.play().catch(()=>{});
@@ -2042,7 +2113,7 @@ el('myBtn').addEventListener('click', ()=>{
   if(idx<0){ toast('请先点一句，再点「我的」回放该句录音'); return; }
   playRecording(idx);
 });
-let abOriginalLoop = false;   // A/B 前的循环状态，播完恢复
+let abOriginalLoop = 'off';   // A/B 前的循环模式，播完恢复
 function stopAB(){
   clearTimeout(recAbTimer); recAbTimer = null;
   cancelBoundary(); loopPending = false;
@@ -2056,8 +2127,8 @@ el('abBtn').addEventListener('click', ()=>{
   const s = sentences[idx];
   // A/B 期间必须临时关掉单句循环：loopResumeTimer 会在 gap 后重新 audio.play()，
   // 若不关，B 段（我的录音）播放时原音频会被再次拉起，听上去就是"原音频无限循环"。
-  abOriginalLoop = el('loop').checked;
-  setLoop(false);
+  abOriginalLoop = loopMode;
+  setLoopMode('off', {silent:true});
   playSentence(idx);   // 复用统一的播放入口，避免状态不一致
   const rate = parseFloat(el('rate').value) || 1;
   // 与循环边界用同一套提前量：按倍速折算，句尾前 40ms 切换。
@@ -2070,7 +2141,7 @@ el('abBtn').addEventListener('click', ()=>{
     audio.pause();             // B 段开始前，原音频必须真正停止
     audio.currentTime = s.end; // 停在本句句尾，不越界到下一句
     el('playBtn').textContent = '▶';
-    if(abOriginalLoop) setLoop(true);
+    if(abOriginalLoop!=='off') setLoopMode(abOriginalLoop, {silent:true});
     playRecording(idx);
   }, durMs);
 });
@@ -2133,7 +2204,8 @@ async function savePack(asNew){
     sentences: sentences.map(s=>({text:s.text, start:+s.start.toFixed(3), end:+s.end.toFixed(3)})),
     settings: {
       thresh: el('thresh').value, minSil: el('minSil').value,
-      rate: el('rate').value, gap: el('gap').value, loop: el('loop').checked
+      rate: el('rate').value, gap: el('gap').value,
+      loop: loopMode==='sentence', loopAll: loopMode==='all'
     }
   };
   const btn = el('projSaveBtn');
@@ -2161,7 +2233,8 @@ async function autoSaveRecordings(){
     sentences: sentences.map(s=>({text:s.text, start:+s.start.toFixed(3), end:+s.end.toFixed(3)})),
     settings: {
       thresh: el('thresh').value, minSil: el('minSil').value,
-      rate: el('rate').value, gap: el('gap').value, loop: el('loop').checked
+      rate: el('rate').value, gap: el('gap').value,
+      loop: loopMode==='sentence', loopAll: loopMode==='all'
     }
   };
   try{
@@ -2221,7 +2294,8 @@ async function loadPack(){
     if(st.minSil!=null) el('minSil').value = st.minSil;
     if(st.rate!=null) el('rate').value = st.rate;
     if(st.gap!=null) el('gap').value = st.gap;
-    if(st.loop!=null) setLoop(!!st.loop);
+    if(st.loopAll) setLoopMode('all', {silent:true});
+    else if(st.loop!=null) setLoopMode(st.loop ? 'sentence' : 'off', {silent:true});
     el('text').value = p.text || '';
     const sents = (p.sentences||[]).map(s=>({text:s.text, start:+s.start, end:+s.end}));
     if(ab){
@@ -2324,7 +2398,8 @@ async function currentPackSnapshot(){
     sentences: sentences.map(s=>({text:s.text, start:+s.start.toFixed(3), end:+s.end.toFixed(3)})),
     settings: {
       thresh: el('thresh').value, minSil: el('minSil').value,
-      rate: el('rate').value, gap: el('gap').value, loop: el('loop').checked
+      rate: el('rate').value, gap: el('gap').value,
+      loop: loopMode==='sentence', loopAll: loopMode==='all'
     },
     audioName: audioFile.name, audioType: audioFile.type||'audio/mpeg',
     recordings: recs
@@ -2345,6 +2420,7 @@ function snapshotEqualsPack(pack, snap){
     if(String(as[k]==null?'':as[k]) !== String(bs[k]==null?'':bs[k])) return false;
   }
   if(!!as.loop !== !!bs.loop) return false;
+  if(!!as.loopAll !== !!bs.loopAll) return false;
   if((pack.audioName||'') !== (snap.audioName||'')) return false;
   // 录音集合（句索引 + 大小）变化也要触发自动保存
   const ar = pack.recordings||{}, br = snap.recordings||{};
@@ -2506,13 +2582,13 @@ document.addEventListener('keydown', e=>{
   else if(e.code==='ArrowLeft'){ e.preventDefault(); playSentence(Math.max(0,currentIndex-1)); }
   else if(e.code==='ArrowRight'){ e.preventDefault(); playSentence(Math.min(sentences.length-1,currentIndex+1)); }
   else if(e.key==='r' || e.key==='R'){ e.preventDefault(); toggleRecord(); }
-  else if(e.key==='l' || e.key==='L'){ e.preventDefault(); toggleLoop(); toast('单句循环：' + (el('loop').checked?'开':'关')); }
+  else if(e.key==='l' || e.key==='L'){ e.preventDefault(); toggleLoop(); }
   else if(e.key==='f' || e.key==='F'){ e.preventDefault(); toggleFollow();
     el('followSetting').checked = followEnabled; appearance.follow = followEnabled; scheduleAppearanceSave();
     toast('播放跟随：' + (followEnabled?'开':'关')); }
 });
 renderSentences();
-setLoop(el('loop').checked);   // 初始化按钮态与复选框一致
+setLoopMode(loopMode, {silent:true});   // 初始化按钮态与两个复选框一致
 
 /* ---------- 外观设置：主题 / 背景图 / 落盘 ---------- */
 const SETTINGS_PATH = '设置/ui-settings.json';
@@ -2747,12 +2823,10 @@ el('moreBtn').addEventListener('click', ()=>{
   p.classList.toggle('open');
   el('moreBtn').textContent = p.classList.contains('open') ? '更多 ▾' : '更多 ▴';
 });
-// 单句循环：移动端常驻按钮 + 桌面复选框双向同步
-el('loopBtn').addEventListener('click', ()=>{
-  toggleLoop();
-  toast('单句循环：' + (el('loop').checked ? '开' : '关'));
-});
-el('loop').addEventListener('change', ()=>setLoop(el('loop').checked));
+// 循环模式：移动端一个按钮循环切换「关 → 单句 → 整篇」，与桌面两个复选框双向同步
+el('loopBtn').addEventListener('click', ()=>{ toggleLoop(); });
+el('loop').addEventListener('change', ()=>setLoopMode(el('loop').checked ? 'sentence' : 'off'));
+el('loopAll').addEventListener('change', ()=>setLoopMode(el('loopAll').checked ? 'all' : 'off'));
 // 播放跟随：移动端按钮 / 桌面复选框 / 外观设置三处双向同步，并持久化到 ui-settings.json
 function syncFollowUI(){
   el('followSetting').checked = followEnabled;

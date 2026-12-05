@@ -52,6 +52,24 @@ function httpJson(url) {
   });
 }
 
+/** 这个用例会点「更新当前方案」，把假麦克风录音真正写进方案目录。
+ *  跑完必须把该目录原样还原，否则真实方案的录音会被测试数据覆盖。 */
+function snapshotPack(id) {
+  const dir = path.join(ROOT, '方案库', id);
+  if (!id || !fs.existsSync(dir)) return null;
+  const files = {};
+  for (const fn of fs.readdirSync(dir)) files[fn] = fs.readFileSync(path.join(dir, fn));
+  return { dir, files };
+}
+function restorePack(snap) {
+  if (!snap) return false;
+  for (const fn of fs.readdirSync(snap.dir)) {
+    if (!(fn in snap.files)) fs.unlinkSync(path.join(snap.dir, fn));
+  }
+  for (const [fn, buf] of Object.entries(snap.files)) fs.writeFileSync(path.join(snap.dir, fn), buf);
+  return true;
+}
+
 async function waitCdp() {
   for (let i = 0; i < 40; i++) {
     try { return await httpJson(`http://127.0.0.1:${CDP_PORT}/json/list`); }
@@ -96,7 +114,7 @@ async function main() {
     '--autoplay-policy=no-user-gesture-required', 'about:blank'
   ], { stdio: 'ignore' });
 
-  let cdp;
+  let cdp, packBackup = null;
   try {
     const pages = await waitCdp();
     cdp = await cdpConnect(pages[0].webSocketDebuggerUrl);
@@ -121,7 +139,12 @@ async function main() {
     })()`;
     const l = await cdp.send('Runtime.evaluate',
       { expression: loadExpr, awaitPromise: true, returnByValue: true, userGesture: true });
-    console.log('载入方案：' + JSON.stringify(l.result && l.result.result && l.result.result.value));
+    const lv = l.result && l.result.result && l.result.result.value;
+    console.log('载入方案：' + JSON.stringify(lv));
+    packBackup = snapshotPack(lv && lv.selected);
+    console.log('方案快照：' + (packBackup
+      ? lv.selected + '（' + Object.keys(packBackup.files).length + ' 个文件已备份，跑完自动还原）'
+      : '未生成（跳过后面的写盘断言）'));
 
     // 完全走真实 DOM 交互：点句子 → 点录音 → 6 秒后停止。
     const recExpr = `(async()=>{
@@ -232,6 +255,7 @@ async function main() {
     if (cdp) cdp.close();
     chrome.kill('SIGKILL'); srv.kill('SIGKILL');
     await sleep(300);
+    if (restorePack(packBackup)) console.log('已还原方案目录（假麦克风录音不会留在真实方案里）');
   }
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });
