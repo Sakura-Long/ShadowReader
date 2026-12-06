@@ -36,6 +36,28 @@ def port_open(port, timeout=0.4):
     finally:
         s.close()
 
+def listening_pids(port):
+    """返回监听该端口的 PID 列表。
+
+    不用 Get-NetTCPConnection 取 PID：那条命令在本机会静默失败，
+    导致自动拉起的 asr_server.py 变成没有回收线程的孤儿进程（一直占显存）。
+    """
+    pids = []
+    try:
+        out = subprocess.check_output(['netstat', '-ano'], text=True,
+                                      stderr=subprocess.DEVNULL,
+                                      encoding='mbcs' if os.name == 'nt' else 'utf-8',
+                                      errors='ignore')
+    except Exception:
+        return pids
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 5 and parts[0].upper().startswith('TCP') \
+           and parts[1].endswith(':%d' % port) and parts[3].upper() == 'LISTENING':
+            if parts[4].isdigit():
+                pids.append(int(parts[4]))
+    return sorted(set(pids))
+
 def wait_port(port, want=True, timeout=20):
     end = time.time() + timeout
     while time.time() < end:
@@ -99,17 +121,18 @@ def main():
         try: srv.wait(timeout=5)
         except Exception: srv.kill()
         # 清理本次拉起的 ASR（8001）
-        try:
-            out = subprocess.check_output(
-                ['powershell', '-NoProfile', '-Command',
-                 "(Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue).OwningProcess"],
-                text=True, timeout=10)
-            for line in out.split():
-                if line.strip().isdigit():
-                    subprocess.run(['taskkill', '/F', '/PID', line.strip()],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except Exception:
-            pass
+        # 注意：不能用 Get-NetTCPConnection 取 PID——那条命令在本机静默失败，
+        # 结果 asr_server.py 变成了没有回收线程的孤儿进程，一直占着约 1.5 GB 显存。
+        # 改成直接解析 netstat，并在最后断言端口确实已释放，防止再次悄悄泄漏。
+        for _pid in listening_pids(8001):
+            subprocess.run(['taskkill', '/F', '/PID', str(_pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(25):
+            if not port_open(8001):
+                break
+            time.sleep(0.2)
+        check(not port_open(8001), '收尾：8001 已释放（不遗留 ASR 进程）',
+              '仍在监听：%r' % listening_pids(8001))
 
     print('\n结果: %d PASS, %d FAIL' % (passed, failed))
     sys.exit(1 if failed else 0)

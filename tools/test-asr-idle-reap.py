@@ -22,7 +22,7 @@ SRV_SCRIPT = sys.argv[1] if len(sys.argv) > 1 else 'server.py'
 IDLE = int(sys.argv[2]) if len(sys.argv) > 2 else 8
 PORT = 8922
 BASE = 'http://127.0.0.1:%d' % PORT
-ASR_HOME = r'E:/AI_Agent/06_XiaoZhiVoice'
+ASR_HOME = r'E:/AI_Agent/XiaoyuanVoice'
 ASR_PY = r'E:/AI-Voice/tonhub-CosyVoiceApp3/cosyvoice3/python.exe'
 
 passed = failed = 0

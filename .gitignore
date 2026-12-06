@@ -47,7 +47,7 @@ tools/_cdp-profile-asrfull/
 tools/_cdp-profile-headword/
 tools/_cdp-profile-audit/
 tools/_tmp_probe/
-tools/_cdp-profile-loopmode*/
+tools/_cdp-profile-*/
 tools/_cdp-profile-probe*/
 tools/_append_pitfalls.py
 tools/e2e-recorded.webm

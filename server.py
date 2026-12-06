@@ -86,12 +86,12 @@ def find_pack(pid):
 # 用户诉求：点了「ASR 精确对齐」若识别服务没开，不该直接不响应，应自动把它拉起来。
 # 配置项（环境变量，缺省用本机已知路径）：
 #   SHADOW_ASR_URL        ASR 服务地址（默认 http://127.0.0.1:8001/asr?rate=16000）
-#   SHADOW_ASR_HOME       asr_server.py 所在目录（默认 E:/AI_Agent/06_XiaoZhiVoice）
+#   SHADOW_ASR_HOME       asr_server.py 所在目录（默认 E:/AI_Agent/XiaoyuanVoice）
 #   SHADOW_ASR_PY         ASR 专用 python.exe（默认 E:/AI-Voice/.../python.exe）
 #   SHADOW_ASR_AUTOSTART  设为 0 可关闭自动拉起（默认开启）
 ASR_URL = os.environ.get('SHADOW_ASR_URL', 'http://127.0.0.1:8001/asr?rate=16000')
 ASR_HEALTH_URL = ASR_URL.split('/asr')[0] + '/health'
-ASR_HOME = os.environ.get('SHADOW_ASR_HOME', r'E:/AI_Agent/06_XiaoZhiVoice')
+ASR_HOME = os.environ.get('SHADOW_ASR_HOME', r'E:/AI_Agent/XiaoyuanVoice')
 ASR_PY = os.environ.get('SHADOW_ASR_PY',
                         r'E:/AI-Voice/tonhub-CosyVoiceApp3/cosyvoice3/python.exe')
 ASR_AUTOSTART = os.environ.get('SHADOW_ASR_AUTOSTART', '1') != '0'
